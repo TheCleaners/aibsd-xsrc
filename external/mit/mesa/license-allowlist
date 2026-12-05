@@ -1,0 +1,9 @@
+# Files of the Mesa import that are not under a permissive license, and
+# why they may be built (tools/import/vendor license).  Paths as given
+# to the check, from the top of the tree.  Settled on what the build
+# compiles and the headers its compiles read.
+
+# GPL-2.0 WITH Linux-syscall-note: the dma-buf ioctl interface of the
+# kernel (DRM's dma-buf); definitions of the system call interface only,
+# which the syscall note leaves outside the GPL.
+external/mit/mesa/dist/include/drm-uapi/dma-buf.h
