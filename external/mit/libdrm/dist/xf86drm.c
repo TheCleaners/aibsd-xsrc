@@ -89,6 +89,7 @@
 #undef DRM_MAJOR
 #define DRM_MAJOR 180
 #include <sys/param.h>
+#include <sys/sysctl.h>
 #include <dev/pci/pcireg.h>
 #include <pci.h>
 #endif
@@ -3622,6 +3623,51 @@ static int get_subsystem_type(const char *device_path)
 }
 #endif
 
+#ifdef __NetBSD__
+/*
+ * The kernel's hw.drm2.pciinfo.<minor>: "pci:<domain>:<bus>:<dev>.<func>
+ * vendor=0x... device=0x... subvendor=0x... subdevice=0x... revision=0x..".
+ * Unlike GET_UNIQUE it answers for render nodes too, and unlike
+ * /dev/pciN it needs no privileges.  Older kernels lack it.
+ */
+static int drm_netbsd_pciinfo(int maj, int min, drmPciBusInfoPtr bus,
+                              drmPciDeviceInfoPtr device)
+{
+    int mib[CTL_MAXNAME];
+    size_t miblen = CTL_MAXNAME - 1, len;
+    char buf[128];
+    unsigned domain, b, dev, func, vendor, devid, subvendor, subdevice, rev;
+
+    if (maj != DRM_MAJOR)
+        return -ENODEV;
+    if (sysctlnametomib("hw.drm2.pciinfo", mib, &miblen) == -1)
+        return -ENOENT;
+    mib[miblen++] = min;
+    len = sizeof(buf) - 1;
+    if (sysctl(mib, miblen, buf, &len, NULL, 0) == -1)
+        return -errno;
+    buf[len] = '\0';
+    if (sscanf(buf, "pci:%x:%x:%x.%u vendor=%x device=%x subvendor=%x"
+               " subdevice=%x revision=%x", &domain, &b, &dev, &func,
+               &vendor, &devid, &subvendor, &subdevice, &rev) != 9)
+        return -EINVAL;
+    if (bus) {
+        bus->domain = domain;
+        bus->bus = b;
+        bus->dev = dev;
+        bus->func = func;
+    }
+    if (device) {
+        device->vendor_id = vendor;
+        device->device_id = devid;
+        device->subvendor_id = subvendor;
+        device->subdevice_id = subdevice;
+        device->revision_id = rev;
+    }
+    return 0;
+}
+#endif
+
 static int drmParseSubsystemType(int maj, int min)
 {
 #ifdef __linux__
@@ -3649,6 +3695,9 @@ static int drmParseSubsystemType(int maj, int min)
     unsigned domain, bus, dev;
     int func;
     int ret;
+
+    if (drm_netbsd_pciinfo(maj, min, NULL, NULL) == 0)
+        return DRM_BUS_PCI;
 
     /* Get the type of device we're looking for to pick the right pathname.  */
     type = drmGetMinorType(maj, min);
@@ -3816,6 +3865,9 @@ static int drmParsePciBusInfo(int maj, int min, drmPciBusInfoPtr info)
     unsigned domain, bus, dev;
     int func;
     int ret;
+
+    if (drm_netbsd_pciinfo(maj, min, info, NULL) == 0)
+        return 0;
 
     /* Get the type of device we're looking for to pick the right pathname.  */
     type = drmGetMinorType(maj, min);
@@ -4053,6 +4105,9 @@ static int drmParsePciDeviceInfo(int maj, int min,
     int pcifd;
     pcireg_t id, class, subsys;
     int ret;
+
+    if (drm_netbsd_pciinfo(maj, min, NULL, device) == 0)
+        return 0;
 
     /* Find where on the bus the device lives.  */
     ret = drmParsePciBusInfo(maj, min, &businfo);
