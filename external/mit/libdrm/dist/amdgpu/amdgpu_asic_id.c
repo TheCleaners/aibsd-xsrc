@@ -34,6 +34,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#ifdef __NetBSD__
+#include <sys/sysctl.h>
+#endif
 
 #include "xf86drm.h"
 #include "amdgpu_drm.h"
@@ -117,9 +120,25 @@ static void amdgpu_parse_proc_cpuinfo(struct amdgpu_device *dev)
 	size_t len = 0;
 	FILE *fp;
 
+#ifdef __NetBSD__
+	/*
+	 * The same string as Linux's "model name", without needing procfs
+	 * mounted: read it as such a line.
+	 */
+	char brand[256], *mem = NULL;
+	size_t brandlen = sizeof(brand);
+
+	if (sysctlbyname("machdep.cpu_brand", brand, &brandlen, NULL, 0) == 0 &&
+	    asprintf(&mem, "%s\t: %s\n", search_key, brand) != -1)
+		fp = fmemopen(mem, strlen(mem), "r");
+	else
+#endif
 	fp = fopen("/proc/cpuinfo", "r");
 	if (fp == NULL) {
 		fprintf(stderr, "%s\n", strerror(errno));
+#ifdef __NetBSD__
+		free(mem);
+#endif
 		return;
 	}
 
@@ -163,6 +182,9 @@ static void amdgpu_parse_proc_cpuinfo(struct amdgpu_device *dev)
 
 	free(line);
 	fclose(fp);
+#ifdef __NetBSD__
+	free(mem);
+#endif
 }
 
 #if HAVE_SECURE_GETENV
