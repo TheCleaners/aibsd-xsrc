@@ -47,6 +47,7 @@
 #include "xf86_OSproc.h"
 
 Bool fbSlotClaimed = FALSE;
+static DriverPtr fbSlotDriver;
 
 int
 xf86ClaimFbSlot(DriverPtr drvp, int chipset, GDevPtr dev, Bool active)
@@ -67,6 +68,19 @@ xf86ClaimFbSlot(DriverPtr drvp, int chipset, GDevPtr dev, Bool active)
         return -1;
 #endif
 
+    /*
+     * The drivers of the built-in configuration are alternatives for
+     * one display: the first that takes the framebuffer keeps it, as
+     * the first to claim a PCI or platform device does.  Where the
+     * display is on neither bus, the fallback driver otherwise became
+     * a second screen on the same display, and its failure ended the
+     * server.
+     */
+    if (fbSlotClaimed && fbSlotDriver != drvp && dev != NULL &&
+        dev->identifier != NULL &&
+        strncmp(dev->identifier, "Builtin Default ", 16) == 0)
+        return -1;
+
     num = xf86AllocateEntity();
     p = xf86Entities[num];
     p->driver = drvp;
@@ -77,6 +91,7 @@ xf86ClaimFbSlot(DriverPtr drvp, int chipset, GDevPtr dev, Bool active)
     xf86AddDevToEntity(num, dev);
 
     fbSlotClaimed = TRUE;
+    fbSlotDriver = drvp;
     return num;
 }
 
