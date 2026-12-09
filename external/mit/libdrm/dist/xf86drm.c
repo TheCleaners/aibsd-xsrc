@@ -4670,11 +4670,12 @@ free:
 
     if ((ret = drm_netbsd_ofinfo(maj, min, &info, &list)) != 0)
         return ret;
+    /* Strings between runs of spaces: no empty ones. */
+    list += strspn(list, " ");
     for (count = 0, p = list; *p != '\0'; p = next) {
         count++;
         next = p + strcspn(p, " ");
-        if (*next == ' ')
-            next++;
+        next += strspn(next, " ");
     }
     *compatible = calloc(count + 1, sizeof(char *));
     if (!*compatible) {
@@ -4683,8 +4684,10 @@ free:
     }
     for (i = 0, p = list; i < count; i++, p = next) {
         next = p + strcspn(p, " ");
-        if (*next == ' ')
+        if (*next == ' ') {
             *next++ = '\0';
+            next += strspn(next, " ");
+        }
         if (((*compatible)[i] = strdup(p)) == NULL) {
             while (i--)
                 free((*compatible)[i]);
