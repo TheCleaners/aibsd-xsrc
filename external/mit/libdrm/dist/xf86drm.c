@@ -3666,6 +3666,52 @@ static int drm_netbsd_pciinfo(int maj, int min, drmPciBusInfoPtr bus,
     }
     return 0;
 }
+
+/*
+ * The kernel's hw.drm2.ofinfo.<minor>, for a device with a device tree
+ * node that is not on PCI: "platform:<the node's path> compatible=<the
+ * node's compatible strings, separated by spaces>".  The caller frees
+ * what it gets in *infop; compatiblep points into it.
+ */
+static int drm_netbsd_ofinfo(int maj, int min, char **infop,
+                             char **compatiblep)
+{
+    static const char prefix[] = "platform:", compat[] = " compatible=";
+    int mib[CTL_MAXNAME];
+    size_t miblen = CTL_MAXNAME - 1, len;
+    char *buf, *p;
+
+    if (maj != DRM_MAJOR)
+        return -ENODEV;
+    if (sysctlnametomib("hw.drm2.ofinfo", mib, &miblen) == -1)
+        return -ENOENT;
+    mib[miblen++] = min;
+    if (sysctl(mib, miblen, NULL, &len, NULL, 0) == -1)
+        return -errno;
+    if ((buf = malloc(len + 1)) == NULL)
+        return -ENOMEM;
+    if (sysctl(mib, miblen, buf, &len, NULL, 0) == -1) {
+        free(buf);
+        return -errno;
+    }
+    buf[len] = '\0';
+    if (strncmp(buf, prefix, sizeof(prefix) - 1) != 0 ||
+        (p = strstr(buf, compat)) == NULL) {
+        free(buf);
+        return -EINVAL;
+    }
+    *p = '\0';
+    if (infop == NULL) {
+        free(buf);
+        return 0;
+    }
+    memmove(buf, buf + sizeof(prefix) - 1,
+            strlen(buf + sizeof(prefix) - 1) + 1);
+    *infop = buf;
+    if (compatiblep)
+        *compatiblep = p + sizeof(compat) - 1;
+    return 0;
+}
 #endif
 
 static int drmParseSubsystemType(int maj, int min)
@@ -3698,6 +3744,8 @@ static int drmParseSubsystemType(int maj, int min)
 
     if (drm_netbsd_pciinfo(maj, min, NULL, NULL) == 0)
         return DRM_BUS_PCI;
+    if (drm_netbsd_ofinfo(maj, min, NULL, NULL) == 0)
+        return DRM_BUS_PLATFORM;
 
     /* Get the type of device we're looking for to pick the right pathname.  */
     type = drmGetMinorType(maj, min);
@@ -4545,6 +4593,16 @@ static int drmParseOFBusInfo(int maj, int min, char *fullname)
     free(name);
 
     return 0;
+#elif defined(__NetBSD__)
+    char *info;
+    int ret;
+
+    if ((ret = drm_netbsd_ofinfo(maj, min, &info, NULL)) != 0)
+        return ret;
+    strncpy(fullname, info, DRM_PLATFORM_DEVICE_NAME_LEN);
+    fullname[DRM_PLATFORM_DEVICE_NAME_LEN - 1] = '\0';
+    free(info);
+    return 0;
 #else
 #warning "Missing implementation of drmParseOFBusInfo"
     return -EINVAL;
@@ -4605,6 +4663,38 @@ free:
 
     free(*compatible);
     return err;
+#elif defined(__NetBSD__)
+    char *info, *list, *p, *next;
+    unsigned int count, i;
+    int ret;
+
+    if ((ret = drm_netbsd_ofinfo(maj, min, &info, &list)) != 0)
+        return ret;
+    for (count = 0, p = list; *p != '\0'; p = next) {
+        count++;
+        next = p + strcspn(p, " ");
+        if (*next == ' ')
+            next++;
+    }
+    *compatible = calloc(count + 1, sizeof(char *));
+    if (!*compatible) {
+        free(info);
+        return -ENOMEM;
+    }
+    for (i = 0, p = list; i < count; i++, p = next) {
+        next = p + strcspn(p, " ");
+        if (*next == ' ')
+            *next++ = '\0';
+        if (((*compatible)[i] = strdup(p)) == NULL) {
+            while (i--)
+                free((*compatible)[i]);
+            free(*compatible);
+            free(info);
+            return -ENOMEM;
+        }
+    }
+    free(info);
+    return 0;
 #else
 #warning "Missing implementation of drmParseOFDeviceInfo"
     return -EINVAL;
