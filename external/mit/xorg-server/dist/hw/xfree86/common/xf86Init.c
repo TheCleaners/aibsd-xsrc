@@ -278,6 +278,18 @@ xf86EnsureRANDR(ScreenPtr pScreen)
 }
 
 /*
+ * A screen of the built-in configuration whose device is on no bus (a
+ * framebuffer slot).
+ */
+static Bool
+xf86ScreenIsBuiltinFb(ScrnInfoPtr scrn)
+{
+    return scrn->confScreen != NULL && scrn->confScreen->id != NULL &&
+        strncmp(scrn->confScreen->id, "Builtin Default ", 16) == 0 &&
+        xf86GetFbInfoForScreen(scrn->scrnIndex) > 0;
+}
+
+/*
  * InitOutput --
  *	Initialize screenInfo for all actually accessible framebuffers.
  *      That includes vt-manager setup, querying all possible devices and
@@ -292,6 +304,7 @@ InitOutput(ScreenInfo * pScreenInfo, int argc, char **argv)
     Bool autoconfig = FALSE;
     Bool sigio_blocked = FALSE;
     Bool want_hw_access = FALSE;
+    Bool builtinFbConfigured = FALSE;
     GDevPtr configured_device;
 
     xf86Initialising = TRUE;
@@ -472,11 +485,26 @@ InitOutput(ScreenInfo * pScreenInfo, int argc, char **argv)
          */
 
         for (i = 0; i < xf86NumScreens; i++) {
+            /*
+             * The drivers of the built-in configuration are alternatives
+             * for one display.  A PCI or platform device goes to the
+             * first driver that claims it, but a display on neither bus
+             * is claimed as a framebuffer slot, which every driver gets:
+             * the fallback driver then became a second screen on the
+             * same display, and its failure ended the server.  Of such
+             * screens the first whose PreInit succeeds is kept; the
+             * later ones are not tried, and are deleted below.
+             */
+            if (builtinFbConfigured && xf86ScreenIsBuiltinFb(xf86Screens[i]))
+                continue;
             xf86VGAarbiterScrnInit(xf86Screens[i]);
             xf86VGAarbiterLock(xf86Screens[i]);
             if (xf86Screens[i]->PreInit &&
-                xf86Screens[i]->PreInit(xf86Screens[i], 0))
+                xf86Screens[i]->PreInit(xf86Screens[i], 0)) {
                 xf86Screens[i]->configured = TRUE;
+                if (xf86ScreenIsBuiltinFb(xf86Screens[i]))
+                    builtinFbConfigured = TRUE;
+            }
             xf86VGAarbiterUnlock(xf86Screens[i]);
         }
         for (i = 0; i < xf86NumScreens; i++)
