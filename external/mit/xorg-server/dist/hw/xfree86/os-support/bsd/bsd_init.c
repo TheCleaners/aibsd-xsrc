@@ -300,8 +300,47 @@ xf86OpenConsole()
 #if defined (SYSCONS_SUPPORT) || defined (PCVT_SUPPORT)
         if (!xf86Info.ShareVTs &&
             (xf86Info.consType == SYSCONS || xf86Info.consType == PCVT)) {
-            if (ioctl(xf86Info.consoleFd, VT_ACTIVATE, xf86Info.vtno) != 0) {
+            int active = -1;
+
+            /*
+             * The server starts over while another VT is shown: go back
+             * to ours.  It is in VT_PROCESS mode, so the kernel signals
+             * us and holds the switch until we acknowledge it; nobody
+             * else will, as the screens are set up as if we had never
+             * left.  Without the acknowledgement the kernel gives the
+             * switch up after its timeout and returns to the other VT,
+             * while we go on as if ours were shown.
+             */
+            if (ioctl(xf86Info.consoleFd, VT_GETACTIVE, &active) == 0 &&
+                active == xf86Info.vtno) {
+                /* Already there: nothing to switch, nothing to wait for. */
+            }
+            else if (ioctl(xf86Info.consoleFd, VT_ACTIVATE,
+                           xf86Info.vtno) != 0) {
                 xf86Msg(X_WARNING, "xf86OpenConsole: VT_ACTIVATE failed\n");
+            }
+            else {
+                int i;
+
+                /* The signal comes once the other VT has been left. */
+                for (i = 0; i < 400 && !xf86Info.vtRequestsPending; i++)
+                    usleep(10000);
+                if (xf86Info.vtRequestsPending) {
+#ifdef WSCONS_SUPPORT
+                    ioctl(xf86Info.consoleFd, KDSETMODE, KD_GRAPHICS);
+#endif
+                    xf86Info.vtRequestsPending = FALSE;
+                    if (ioctl(xf86Info.consoleFd, VT_RELDISP, VT_ACKACQ) < 0)
+                        xf86Msg(X_WARNING,
+                                "xf86OpenConsole: VT_RELDISP failed\n");
+                }
+                else
+                    xf86Msg(X_WARNING, "xf86OpenConsole: "
+                            "no signal for the switch to our VT\n");
+                if (ioctl(xf86Info.consoleFd, VT_WAITACTIVE,
+                          xf86Info.vtno) != 0)
+                    xf86Msg(X_WARNING,
+                            "xf86OpenConsole: VT_WAITACTIVE failed\n");
             }
         }
 #endif                          /* SYSCONS_SUPPORT || PCVT_SUPPORT */
