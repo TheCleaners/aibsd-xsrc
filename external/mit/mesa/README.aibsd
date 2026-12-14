@@ -1,0 +1,12 @@
+Mesa, imported by tools/import (import.conf here) from the upstream
+tag named in import.conf; the build files are generated into the
+NetBSD source tree (src/external/mit/xorg/lib/mesa/<arch>).
+
+dist/ is the upstream source.  Local changes are made in place as
+separate commits on top of the import, each saying why, and are
+carried over the next import; `git log -- dist` lists them:
+
+	gallivm: the C math library functions that compiled shaders
+	call (sinf for sin on 16-bit floats, floorf without SSE4.1,
+	and so on) are resolved to the ones libgallium is linked
+	with, so a program without libm of its own does not crash.
