@@ -37,8 +37,6 @@
 
 
 #include <stddef.h>
-#include <string.h>
-#include <math.h>
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm-c/Core.h>
@@ -214,38 +212,6 @@ class DelegatingJITMemoryManager : public BaseMemoryManager {
       virtual void *getPointerToNamedFunction(const std::string &Name,
                                               bool AbortOnFailure=true) {
          return mgr()->getPointerToNamedFunction(Name, AbortOnFailure);
-      }
-      /*
-       * Code generated for some intrinsics calls the C math library:
-       * on half floats llvm.sin and llvm.cos become calls to sinf and
-       * cosf, and without SSE4.1 llvm.floor and its kin become calls to
-       * floorf and the like.  The lookup in the process searches its
-       * global symbols, which need not include libm: a program that
-       * does not use it itself has it only as a dependency of this
-       * library, loaded with RTLD_LOCAL, and its shaders then call a
-       * null pointer.  Resolve them to the functions this library is
-       * linked with.
-       */
-      virtual uint64_t getSymbolAddress(const std::string &Name) {
-         typedef float (*f1)(float);
-         typedef float (*f3)(float, float, float);
-         typedef double (*d1)(double);
-         typedef double (*d3)(double, double, double);
-#define LIBM(type, s) { #s, (uint64_t)(uintptr_t)static_cast<type>(::s) }
-         static const struct { const char *name; uint64_t addr; } libm[] = {
-            LIBM(f1, sinf), LIBM(f1, cosf), LIBM(f1, exp2f), LIBM(f1, log2f),
-            LIBM(f1, ceilf), LIBM(f1, floorf), LIBM(f1, truncf),
-            LIBM(f1, rintf), LIBM(f1, nearbyintf), LIBM(f3, fmaf),
-            LIBM(d1, sin), LIBM(d1, cos), LIBM(d1, exp2), LIBM(d1, log2),
-            LIBM(d1, ceil), LIBM(d1, floor), LIBM(d1, trunc),
-            LIBM(d1, rint), LIBM(d1, nearbyint), LIBM(d3, fma),
-         };
-#undef LIBM
-         for (unsigned i = 0; i < sizeof(libm) / sizeof(libm[0]); i++) {
-            if (strcmp(Name.c_str(), libm[i].name) == 0)
-               return libm[i].addr;
-         }
-         return BaseMemoryManager::getSymbolAddress(Name);
       }
       virtual bool finalizeMemory(std::string *ErrMsg = 0) {
          return mgr()->finalizeMemory(ErrMsg);

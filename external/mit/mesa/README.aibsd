@@ -2,11 +2,15 @@ Mesa, imported by tools/import (import.conf here) from the upstream
 tag named in import.conf; the build files are generated into the
 NetBSD source tree (src/external/mit/xorg/lib/mesa/<arch>).
 
-dist/ is the upstream source.  Local changes are made in place as
-separate commits on top of the import, each saying why, and are
-carried over the next import; `git log -- dist` lists them:
+dist/ is the upstream source, byte-identical to that tag
+(`tools/import/vendor verify' checks).  Local changes live outside
+dist/, in compat/ here, and src/external/mit/xorg/lib/mesa/<arch>/
+Makefile.inc (not generated) adds them to the generated builds:
 
-	gallivm: the C math library functions that compiled shaders
-	call (sinf for sin on 16-bit floats, floorf without SSE4.1,
-	and so on) are resolved to the ones libgallium is linked
-	with, so a program without libm of its own does not crash.
+	compat/gallivm_libm.cpp, in libgallium: the C math library
+	functions that compiled shaders may call (sinf for sin on
+	16-bit floats, floorf without SSE4.1, and so on) are
+	registered with LLVM's symbol search when libgallium is
+	loaded, so that they resolve in a program without libm of its
+	own, where libm is only a dependency of libgallium loaded with
+	RTLD_LOCAL.
