@@ -1,0 +1,312 @@
+The GPU libraries with LLVM 23: features declared for the builtins that
+now need them, and wrappers in place of alias attributes on overloads,
+which clang refuses.
+
+--- a/device-libs/ockl/src/image.cl
++++ b/device-libs/ockl/src/image.cl
+@@ -13,6 +13,7 @@
+ #define EII() __oclc_ISA_version != 9010
+ 
+ #define RATTR __attribute__((pure))
++#define CUBE_FN __attribute__((target("cube-insts")))
+ #define ERATTR __attribute__((pure, target("extended-image-insts")))
+ #define WATTR
+ #define GATTR __attribute__((const))
+@@ -950,7 +951,7 @@
+         return my_image_sample_3d_v4f32_f32(c.x, c.y, c.z, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR float4
++CUBE_FN RATTR float4
+ OCKL_MANGLE_T(image_sample,CM)(TSHARP i, SSHARP s, float4 c)
+ {
+     CUBE_PREP(c);
+@@ -960,7 +961,7 @@
+         return my_image_sample_cube_v4f32_f32(c.x, c.y, c.z, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR float4
++CUBE_FN RATTR float4
+ OCKL_MANGLE_T(image_sample,CMa)(TSHARP i, SSHARP s, float4 c)
+ {
+     CUBE_PREP(c);
+@@ -1068,14 +1069,14 @@
+     return my_image_sample_l_3d_v4f32_f32(c.x, c.y, c.z, l, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR float4
++CUBE_FN RATTR float4
+ OCKL_MANGLE_T(image_sample_lod,CM)(TSHARP i, SSHARP s, float4 c, float l)
+ {
+     CUBE_PREP(c);
+     return my_image_sample_l_cube_v4f32_f32(c.x, c.y, c.z, l, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR float4
++CUBE_FN RATTR float4
+ OCKL_MANGLE_T(image_sample_lod,CMa)(TSHARP i, SSHARP s, float4 c, float l)
+ {
+     CUBE_PREP(c);
+@@ -1135,7 +1136,7 @@
+         return my_image_sample_3d_v4f16_f32(c.x, c.y, c.z, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR half4
++CUBE_FN RATTR half4
+ OCKL_MANGLE_T(image_sampleh,CM)(TSHARP i, SSHARP s, float4 c)
+ {
+     CUBE_PREP(c);
+@@ -1145,7 +1146,7 @@
+         return my_image_sample_cube_v4f16_f32(c.x, c.y, c.z, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR half4
++CUBE_FN RATTR half4
+ OCKL_MANGLE_T(image_sampleh,CMa)(TSHARP i, SSHARP s, float4 c)
+ {
+     CUBE_PREP(c);
+@@ -1225,14 +1226,14 @@
+     return my_image_sample_l_3d_v4f16_f32(c.x, c.y, c.z, l, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR half4
++CUBE_FN RATTR half4
+ OCKL_MANGLE_T(image_sampleh_lod,CM)(TSHARP i, SSHARP s, float4 c, float l)
+ {
+     CUBE_PREP(c);
+     return my_image_sample_l_cube_v4f16_f32(c.x, c.y, c.z, l, LOAD_TSHARP(i), LOAD_SSHARP(s));
+ }
+ 
+-RATTR half4
++CUBE_FN RATTR half4
+ OCKL_MANGLE_T(image_sampleh_lod,CMa)(TSHARP i, SSHARP s, float4 c, float l)
+ {
+     CUBE_PREP(c);
+--- a/device-libs/ockl/src/media.cl
++++ b/device-libs/ockl/src/media.cl
+@@ -44,7 +44,7 @@
+     return __builtin_amdgcn_alignbyte(a, b, c);
+ }
+ 
+-CATTR uint
++__attribute__((target("lerp-inst"))) CATTR uint
+ OCKL_MANGLE_U32(lerp)(uint a, uint b, uint c)
+ {
+     return __builtin_amdgcn_lerp(a, b, c);
+@@ -134,13 +134,13 @@
+     return a1 < c ? a1 : c;
+ }
+ 
+-CATTR uint
++__attribute__((target("msad-insts"))) CATTR uint
+ OCKL_MANGLE_U32(msad)(uint a, uint b, uint c)
+ {
+     return __builtin_amdgcn_msad_u8(a, b, c);
+ }
+ 
+-CATTR ulong
++__attribute__((target("mqsad-pk-insts"))) CATTR ulong
+ OCKL_MANGLE_U64(mqsad)(ulong a, uint b, ulong c)
+ {
+     return __builtin_amdgcn_mqsad_pk_u16_u8(a, b, c);
+@@ -155,13 +155,13 @@
+                  __builtin_amdgcn_cvt_pk_u8_f32(a.s0, 0, 0))));
+ }
+ 
+-CATTR ulong
++__attribute__((target("qsad-insts"))) CATTR ulong
+ OCKL_MANGLE_U64(qsad)(ulong a, uint b, ulong c)
+ {
+     return __builtin_amdgcn_qsad_pk_u16_u8(a, b, c);
+ }
+ 
+-CATTR uint
++__attribute__((target("sad-insts"))) CATTR uint
+ OCKL_MANGLE_U32(sad)(uint a, uint b, uint c)
+ {
+     return __builtin_amdgcn_sad_u8(a, b, c);
+@@ -174,13 +174,13 @@
+     return (a > b ? a : b) - (a < b ? a : b) + c;
+ }
+ 
+-CATTR uint
++__attribute__((target("sad-insts"))) CATTR uint
+ OCKL_MANGLE_U32(sadhi)(uint a, uint b, uint c)
+ {
+     return __builtin_amdgcn_sad_hi_u8(a, b, c);
+ }
+ 
+-CATTR uint
++__attribute__((target("sad-insts"))) CATTR uint
+ OCKL_MANGLE_U32(sadw)(uint a, uint b, uint c)
+ {
+     return __builtin_amdgcn_sad_u16(a, b, c);
+--- a/device-libs/ocml/src/builtins.h
++++ b/device-libs/ocml/src/builtins.h
+@@ -129,7 +129,7 @@
+ #define BUILTIN_MAX_F32 __builtin_fmaxf
+ #define BUILTIN_MAX_F64 __builtin_fmax
+ #define BUILTIN_MAX_F16 __builtin_fmaxf16
+-#define BUILTIN_MAX_2F16 __builtin_elementwise_max
++#define BUILTIN_MAX_2F16 __builtin_elementwise_maxnum
+ 
+ #define BUILTIN_MAX_S32(A,B) ((A) < (B) ? (B) : (A))
+ #define BUILTIN_MAX_U32(A,B) ((A) < (B) ? (B) : (A))
+@@ -137,7 +137,7 @@
+ #define BUILTIN_MIN_F32 __builtin_fminf
+ #define BUILTIN_MIN_F64 __builtin_fmin
+ #define BUILTIN_MIN_F16 __builtin_fminf16
+-#define BUILTIN_MIN_2F16 __builtin_elementwise_min
++#define BUILTIN_MIN_2F16 __builtin_elementwise_minnum
+ 
+ #define BUILTIN_MIN_S32(A,B) ((A) < (B) ? (A) : (B))
+ #define BUILTIN_MIN_U32(A,B) ((A) < (B) ? (A) : (B))
+@@ -279,12 +279,12 @@
+ #define BUILTIN_CMAX_F32 __builtin_fmaxf
+ #define BUILTIN_CMAX_F64 __builtin_fmax
+ #define BUILTIN_CMAX_F16 __builtin_fmaxf16
+-#define BUILTIN_CMAX_2F16 __builtin_elementwise_max
++#define BUILTIN_CMAX_2F16 __builtin_elementwise_maxnum
+ 
+ #define BUILTIN_CMIN_F32 __builtin_fminf
+ #define BUILTIN_CMIN_F64 __builtin_fmin
+ #define BUILTIN_CMIN_F16 __builtin_fminf16
+-#define BUILTIN_CMIN_2F16 __builtin_elementwise_min
++#define BUILTIN_CMIN_2F16 __builtin_elementwise_minnum
+ 
+ #define BUILTIN_AMDGPU_TRIG_PREOP_F64 __builtin_amdgcn_trig_preop
+ 
+--- a/device-libs/opencl/src/async/awgcpy.cl
++++ b/device-libs/opencl/src/async/awgcpy.cl
+@@ -28,32 +28,32 @@
+ { \
+     BODY(i,i); \
+ } \
+-extern AATTR(S(gli_##T##N)) event_t async_work_group_copy(__global u##T##N *, const __local u##T##N *, size_t, event_t); \
+-extern AATTR(S(gli_##T##N)) event_t async_work_group_copy(__global T##N *, const __local T##N *, size_t, event_t); \
++ATTR event_t async_work_group_copy(__global u##T##N *dst, const __local u##T##N *src, size_t n, event_t e) { return gli_##T##N((__global T##N *)dst, (const __local T##N *)src, n, e); } \
++ATTR event_t async_work_group_copy(__global T##N *dst, const __local T##N *src, size_t n, event_t e) { return gli_##T##N(dst, src, n, e); } \
+  \
+ IATTR static event_t \
+ lgi_##T##N(__local T##N *dst, const __global T##N *src, size_t n, event_t e) \
+ { \
+     BODY(i,i); \
+ } \
+-extern AATTR(S(lgi_##T##N)) event_t async_work_group_copy(__local u##T##N *, const __global u##T##N *, size_t, event_t); \
+-extern AATTR(S(lgi_##T##N)) event_t async_work_group_copy(__local T##N *, const __global T##N *, size_t, event_t); \
++ATTR event_t async_work_group_copy(__local u##T##N *dst, const __global u##T##N *src, size_t n, event_t e) { return lgi_##T##N((__local T##N *)dst, (const __global T##N *)src, n, e); } \
++ATTR event_t async_work_group_copy(__local T##N *dst, const __global T##N *src, size_t n, event_t e) { return lgi_##T##N(dst, src, n, e); } \
+  \
+ IATTR static event_t \
+ sgli_##T##N(__global T##N *dst, const __local T##N *src, size_t n, size_t j, event_t e) \
+ { \
+     BODY(i*j,i); \
+ } \
+-extern AATTR(S(sgli_##T##N)) event_t async_work_group_strided_copy(__global u##T##N *, const __local u##T##N *, size_t, size_t, event_t); \
+-extern AATTR(S(sgli_##T##N)) event_t async_work_group_strided_copy(__global T##N *, const __local T##N *, size_t, size_t, event_t); \
++ATTR event_t async_work_group_strided_copy(__global u##T##N *dst, const __local u##T##N *src, size_t n, size_t j, event_t e) { return sgli_##T##N((__global T##N *)dst, (const __local T##N *)src, n, j, e); } \
++ATTR event_t async_work_group_strided_copy(__global T##N *dst, const __local T##N *src, size_t n, size_t j, event_t e) { return sgli_##T##N(dst, src, n, j, e); } \
+  \
+ IATTR static event_t \
+ slgi_##T##N(__local T##N *dst, const __global T##N *src, size_t n, size_t j, event_t e) \
+ { \
+     BODY(i,i*j); \
+ } \
+-extern AATTR(S(slgi_##T##N)) event_t async_work_group_strided_copy(__local u##T##N *, const __global u##T##N *, size_t, size_t, event_t); \
+-extern AATTR(S(slgi_##T##N)) event_t async_work_group_strided_copy(__local T##N *, const __global T##N *, size_t, size_t, event_t);
++ATTR event_t async_work_group_strided_copy(__local u##T##N *dst, const __global u##T##N *src, size_t n, size_t j, event_t e) { return slgi_##T##N((__local T##N *)dst, (const __global T##N *)src, n, j, e); } \
++ATTR event_t async_work_group_strided_copy(__local T##N *dst, const __global T##N *src, size_t n, size_t j, event_t e) { return slgi_##T##N(dst, src, n, j, e); }
+ 
+ #define GENI(T) \
+     GENIN(16,T) \
+--- a/device-libs/opencl/src/misc/shuffle.cl
++++ b/device-libs/opencl/src/misc/shuffle.cl
+@@ -39,8 +39,8 @@
+     m &= (C(T##_utype,N))(M-1); \
+     return (T##N) ( LIST##N ); \
+ } \
+-extern AATTR(S(sh_##N##T##M)) T##N shuffle(T##M, C(T##_utype,N)); \
+-extern AATTR(S(sh_##N##T##M)) u##T##N shuffle(u##T##M, C(T##_utype,N)); \
++ATTR T##N shuffle(T##M x, C(T##_utype,N) m) { return sh_##N##T##M(x, m); } \
++ATTR u##T##N shuffle(u##T##M x, C(T##_utype,N) m) { return as_u##T##N(sh_##N##T##M(as_##T##M(x), m)); } \
+  \
+ IATTR T##N \
+ sh2_##N##T##M(T##M x, T##M y, C(T##_utype,N) m) \
+@@ -51,8 +51,8 @@
+     m &= (C(T##_utype,N))(2*M-1); \
+     return (T##N) ( LIST##N ); \
+ } \
+-extern AATTR(S(sh2_##N##T##M)) T##N shuffle2(T##M, T##M, C(T##_utype,N)); \
+-extern AATTR(S(sh2_##N##T##M)) u##T##N shuffle2(u##T##M, u##T##M, C(T##_utype,N));
++ATTR T##N shuffle2(T##M x, T##M y, C(T##_utype,N) m) { return sh2_##N##T##M(x, y, m); } \
++ATTR u##T##N shuffle2(u##T##M x, u##T##M y, C(T##_utype,N) m) { return as_u##T##N(sh2_##N##T##M(as_##T##M(x), as_##T##M(y), m)); }
+ 
+ #define GENIN(N,T) \
+     GENIMN(16,N,T) \
+--- a/device-libs/opencl/src/relational/bselect.cl
++++ b/device-libs/opencl/src/relational/bselect.cl
+@@ -53,8 +53,8 @@
+ { \
+     return a ^ ((a ^ b) & c); \
+ } \
+-extern AATTR(S(bsel_##T##N)) T##N bitselect(T##N, T##N, T##N); \
+-extern AATTR(S(bsel_##T##N)) C(T##_utype,N) bitselect(C(T##_utype,N), C(T##_utype,N), C(T##_utype,N));
++ATTR T##N bitselect(T##N a, T##N b, T##N c) { return bsel_##T##N(a, b, c); } \
++ATTR C(T##_utype,N) bitselect(C(T##_utype,N) a, C(T##_utype,N) b, C(T##_utype,N) c) { return a ^ ((a ^ b) & c); }
+ 
+ #define IGEN(T) \
+     IGENN(16,T) \
+--- a/device-libs/opencl/src/relational/select.cl
++++ b/device-libs/opencl/src/relational/select.cl
+@@ -42,8 +42,8 @@
+ { \
+     return c ? b : a; \
+ } \
+-extern AATTR(S(sels_##T)) T select(T, T, T##_itype); \
+-extern AATTR(S(sels_##T)) T select(T, T, T##_utype);
++ATTR T select(T a, T b, T##_itype c) { return sels_##T(a, b, c); } \
++ATTR T select(T a, T b, T##_utype c) { return sels_##T(a, b, C(as_,T##_itype)(c)); }
+ 
+ #define FGENV(N,T) \
+ IATTR static T##N \
+@@ -51,8 +51,8 @@
+ { \
+     return as_##T##N(bitselect(C(as_,C(T##_itype,N))(a), C(as_,C(T##_itype,N))(b), (c & (C(T##_itype,N))T##_mask) != (C(T##_itype,N))0)); \
+ } \
+-extern AATTR(S(selv_##T##N)) T##N select(T##N, T##N, C(T##_itype,N)); \
+-extern AATTR(S(selv_##T##N)) T##N select(T##N, T##N, C(T##_utype,N));
++ATTR T##N select(T##N a, T##N b, C(T##_itype,N) c) { return selv_##T##N(a, b, c); } \
++ATTR T##N select(T##N a, T##N b, C(T##_utype,N) c) { return selv_##T##N(a, b, C(as_,C(T##_itype,N))(c)); }
+ 
+ #define FGEN(T) \
+     FGENV(16,T) \
+@@ -72,10 +72,10 @@
+ { \
+     return c ? b : a; \
+ } \
+-extern AATTR(S(sels_##T)) T select(T, T, T); \
+-extern AATTR(S(sels_##T)) T select(T, T, T##_utype); \
+-extern AATTR(S(sels_##T)) T##_utype select(T##_utype, T##_utype, T); \
+-extern AATTR(S(sels_##T)) T##_utype select(T##_utype, T##_utype, T##_utype);
++ATTR T select(T a, T b, T c) { return sels_##T(a, b, c); } \
++ATTR T select(T a, T b, T##_utype c) { return sels_##T(a, b, as_##T(c)); } \
++ATTR T##_utype select(T##_utype a, T##_utype b, T c) { return C(as_,T##_utype)(sels_##T(as_##T(a), as_##T(b), c)); } \
++ATTR T##_utype select(T##_utype a, T##_utype b, T##_utype c) { return C(as_,T##_utype)(sels_##T(as_##T(a), as_##T(b), as_##T(c))); }
+ 
+ #define IGENV(N,T) \
+ IATTR static T##N \
+@@ -83,10 +83,10 @@
+ { \
+     return bitselect(a, b, (c & (T##N)T##_mask) != (T##N)0); \
+ } \
+-extern AATTR(S(selv_##T##N)) T##N select(T##N, T##N, T##N); \
+-extern AATTR(S(selv_##T##N)) T##N select(T##N, T##N, C(T##_utype,N)); \
+-extern AATTR(S(selv_##T##N)) C(T##_utype,N) select(C(T##_utype,N), C(T##_utype,N), T##N); \
+-extern AATTR(S(selv_##T##N)) C(T##_utype,N) select(C(T##_utype,N), C(T##_utype,N), C(T##_utype,N));
++ATTR T##N select(T##N a, T##N b, T##N c) { return selv_##T##N(a, b, c); } \
++ATTR T##N select(T##N a, T##N b, C(T##_utype,N) c) { return selv_##T##N(a, b, as_##T##N(c)); } \
++ATTR C(T##_utype,N) select(C(T##_utype,N) a, C(T##_utype,N) b, T##N c) { return C(as_,C(T##_utype,N))(selv_##T##N(as_##T##N(a), as_##T##N(b), c)); } \
++ATTR C(T##_utype,N) select(C(T##_utype,N) a, C(T##_utype,N) b, C(T##_utype,N) c) { return C(as_,C(T##_utype,N))(selv_##T##N(as_##T##N(a), as_##T##N(b), as_##T##N(c))); }
+ 
+ #define IGEN(T) \
+     IGENV(16,T) \

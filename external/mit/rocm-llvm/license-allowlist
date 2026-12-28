@@ -1,0 +1,5 @@
+# Files of the ROCm LLVM libraries import that are not under a
+# permissive license, and why they may be in the tree (tools/import/vendor
+# license).  None: the files the check calls "unknown" have no notice of
+# their own and are under their directory's LICENSE file (NCSA for
+# device-libs, Apache-2.0 WITH LLVM-exception for comgr).

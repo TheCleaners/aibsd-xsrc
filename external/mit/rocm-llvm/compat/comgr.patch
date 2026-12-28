@@ -1,0 +1,193 @@
+comgr with LLVM 23's C++ interface, LLVM as shared libraries.
+
+--- a/comgr/CMakeLists.txt
++++ b/comgr/CMakeLists.txt
+@@ -406,7 +406,7 @@
+   COMPONENT amd-comgr
+   DESTINATION "${CMAKE_INSTALL_LIBDIR}/${AMD_COMGR_PACKAGE_PREFIX}")
+ 
+-if(TARGET clangFrontendTool)
++if(TARGET clangFrontendTool AND NOT CLANG_LINK_CLANG_DYLIB)
+   set(CLANG_LIBS
+     clangBasic
+     clangDriver
+--- a/comgr/cmake/bc2h.cmake
++++ b/comgr/cmake/bc2h.cmake
+@@ -37,7 +37,19 @@
+ }
+ ")
+ 
++if(CMAKE_CROSSCOMPILING)
++  # Run on the build host: compiled with its cc.
++  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/bc2h-host.bin
++    COMMAND cc -o ${CMAKE_CURRENT_BINARY_DIR}/bc2h-host.bin ${CMAKE_CURRENT_BINARY_DIR}/bc2h.c
++    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/bc2h.c)
++  add_custom_target(bc2h-host DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/bc2h-host.bin)
++  add_executable(bc2h IMPORTED GLOBAL)
++  add_dependencies(bc2h bc2h-host)
++  set_target_properties(bc2h PROPERTIES
++    IMPORTED_LOCATION ${CMAKE_CURRENT_BINARY_DIR}/bc2h-host.bin)
++else()
+ add_executable(bc2h ${CMAKE_CURRENT_BINARY_DIR}/bc2h.c)
++endif()
+ if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+   target_compile_definitions(bc2h PRIVATE -D_CRT_SECURE_NO_WARNINGS)
+ endif()
+--- a/comgr/src/comgr-compiler.cpp
++++ b/comgr/src/comgr-compiler.cpp
+@@ -27,7 +27,8 @@
+ #include "clang/Driver/DriverDiagnostic.h"
+ #include "clang/Driver/Job.h"
+ #include "clang/Driver/OffloadBundler.h"
+-#include "clang/Driver/Options.h"
++#include "clang/Options/Options.h"
++#include "clang/Options/OptionUtils.h"
+ #include "clang/Driver/Tool.h"
+ #include "clang/Frontend/CompilerInstance.h"
+ #include "clang/Frontend/FrontendDiagnostic.h"
+@@ -71,6 +72,7 @@
+ 
+ #include <csignal>
+ #include <sstream>
++#include <unordered_set>
+ 
+ LLD_HAS_DRIVER(elf)
+ 
+@@ -79,7 +81,7 @@
+ using namespace llvm::sys;
+ using namespace clang;
+ using namespace clang::driver;
+-using namespace clang::driver::options;
++using namespace clang::options;
+ using namespace COMGR::TimeStatistics;
+ 
+ namespace COMGR {
+@@ -350,7 +352,7 @@
+                           raw_ostream &LogS) {
+   // Get the target specific parser.
+   std::string Error;
+-  const Target *TheTarget = TargetRegistry::lookupTarget(Opts.Triple, Error);
++  const Target *TheTarget = TargetRegistry::lookupTarget(Triple(Opts.Triple), Error);
+   if (!TheTarget) {
+     return Diags.Report(diag::err_target_unknown_triple) << Opts.Triple;
+   }
+@@ -377,14 +379,15 @@
+   // it later.
+   SrcMgr.setIncludeDirs(Opts.IncludePaths);
+ 
+-  std::unique_ptr<MCRegisterInfo> MRI(TheTarget->createMCRegInfo(Opts.Triple));
++  std::unique_ptr<MCRegisterInfo> MRI(TheTarget->createMCRegInfo(Triple(Opts.Triple)));
+   assert(MRI && "Unable to create target register info!");
+ 
+   llvm::MCTargetOptions MCOptions;
+   MCOptions.X86RelaxRelocations = Opts.RelaxELFRelocations;
+   MCOptions.CompressDebugSections = Opts.CompressDebugSections;
++  MCOptions.MCNoExecStack = Opts.NoExecStack;
+   std::unique_ptr<MCAsmInfo> MAI(
+-      TheTarget->createMCAsmInfo(*MRI, Opts.Triple, MCOptions));
++      TheTarget->createMCAsmInfo(*MRI, Triple(Opts.Triple), MCOptions));
+   assert(MAI && "Unable to create target asm info!");
+ 
+   // Ensure MCAsmInfo initialization occurs before any use, otherwise sections
+@@ -407,9 +410,9 @@
+ 
+   std::unique_ptr<MCObjectFileInfo> MOFI(new MCObjectFileInfo());
+   std::unique_ptr<MCSubtargetInfo> STI(
+-      TheTarget->createMCSubtargetInfo(Opts.Triple, Opts.CPU, FS));
++      TheTarget->createMCSubtargetInfo(Triple(Opts.Triple), Opts.CPU, FS));
+ 
+-  MCContext Ctx(Triple(Opts.Triple), MAI.get(), MRI.get(), STI.get(), &SrcMgr);
++  MCContext Ctx(Triple(Opts.Triple), *MAI, *MRI, *STI, &SrcMgr);
+   Ctx.setObjectFileInfo(MOFI.get());
+ 
+   bool PIC = false;
+@@ -479,7 +482,7 @@
+         T, Ctx, std::unique_ptr<MCAsmBackend>(MAB),
+         MAB->createObjectWriter(*Out), std::unique_ptr<MCCodeEmitter>(CE),
+         *STI));
+-    Str.get()->initSections(Opts.NoExecStack, *STI);
++    Str.get()->initSections(*STI);
+   }
+ 
+   bool Failed = false;
+@@ -487,10 +490,8 @@
+   std::unique_ptr<MCAsmParser> Parser(
+       createMCAsmParser(SrcMgr, Ctx, *Str.get(), *MAI));
+ 
+-  // FIXME: init MCTargetOptions from sanitizer flags here.
+-  MCTargetOptions Options;
+   std::unique_ptr<MCTargetAsmParser> TAP(
+-      TheTarget->createMCAsmParser(*STI, *Parser, *MCII, Options));
++      TheTarget->createMCAsmParser(*STI, *Parser, *MCII));
+   if (!TAP) {
+     Failed = Diags.Report(diag::err_target_unknown_triple) << Opts.Triple;
+   }
+@@ -1126,7 +1127,7 @@
+   SmallString<256> ClangBinaryPath(env::getLLVMPath());
+   sys::path::append(ClangBinaryPath, "bin", "clang");
+ 
+-  std::string ClangResourceDir = Driver::GetResourcesPath(ClangBinaryPath);
++  std::string ClangResourceDir = GetResourcesPath(ClangBinaryPath);
+ 
+   SmallString<256> DeviceLibPath(ClangResourceDir);
+   sys::path::append(DeviceLibPath, "lib");
+--- a/comgr/src/comgr-disassembly.cpp
++++ b/comgr/src/comgr-disassembly.cpp
+@@ -41,19 +41,19 @@
+   std::string Features = join(FeaturesVec, ",");
+ 
+   std::string Error;
+-  const Target *TheTarget = TargetRegistry::lookupTarget(TT, Error);
++  const Target *TheTarget = TargetRegistry::lookupTarget(Triple(TT), Error);
+   if (!TheTarget) {
+     return AMD_COMGR_STATUS_ERROR;
+   }
+ 
+-  std::unique_ptr<const MCRegisterInfo> MRI(TheTarget->createMCRegInfo(TT));
++  std::unique_ptr<const MCRegisterInfo> MRI(TheTarget->createMCRegInfo(Triple(TT)));
+   if (!MRI) {
+     return AMD_COMGR_STATUS_ERROR;
+   }
+ 
+   llvm::MCTargetOptions MCOptions;
+   std::unique_ptr<const MCAsmInfo> MAI(
+-      TheTarget->createMCAsmInfo(*MRI, TT, MCOptions));
++      TheTarget->createMCAsmInfo(*MRI, Triple(TT), MCOptions));
+   if (!MAI) {
+     return AMD_COMGR_STATUS_ERROR;
+   }
+@@ -64,13 +64,13 @@
+   }
+ 
+   std::unique_ptr<const MCSubtargetInfo> STI(
+-      TheTarget->createMCSubtargetInfo(TT, Ident.Processor, Features));
++      TheTarget->createMCSubtargetInfo(Triple(TT), Ident.Processor, Features));
+   if (!STI) {
+     return AMD_COMGR_STATUS_ERROR;
+   }
+ 
+   std::unique_ptr<MCContext> Ctx(new (std::nothrow) MCContext(
+-      Triple(TT), MAI.get(), MRI.get(), STI.get()));
++      Triple(TT), *MAI, *MRI, *STI));
+   if (!Ctx) {
+     return AMD_COMGR_STATUS_ERROR;
+   }
+--- a/comgr/src/comgr-unbundle-command.cpp
++++ b/comgr/src/comgr-unbundle-command.cpp
+@@ -15,6 +15,7 @@
+ #include <comgr-unbundle-command.h>
+ 
+ #include <clang/Driver/OffloadBundler.h>
++#include "llvm/Object/OffloadBundle.h"
+ #include <llvm/BinaryFormat/Magic.h>
+ 
+ namespace COMGR {
+@@ -141,7 +142,7 @@
+ 
+   MemoryBuffer &InputBuffer = **MaybeInputBuffer;
+ 
+-  using Header = CompressedOffloadBundle::CompressedBundleHeader;
++  using Header = llvm::object::CompressedOffloadBundle::CompressedBundleHeader;
+   Expected<Header> MaybeHeader = Header::tryParse(InputBuffer.getBuffer());
+   if (!MaybeHeader)
+     return MaybeHeader.takeError();
