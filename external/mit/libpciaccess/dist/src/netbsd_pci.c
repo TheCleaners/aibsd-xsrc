@@ -63,11 +63,12 @@
 
 typedef struct _pcibus {
 	int fd;		/* /dev/pci* */
+	int domain;	/* PCI segment, or the number of the /dev/pci* */
 	int num;	/* bus number */
 	int maxdevs;	/* maximum number of devices */
 } PciBus;
 
-static PciBus *buses = NULL;	/* indexed by pci_device.domain */
+static PciBus *buses = NULL;
 static int nbuses = 0;		/* number of buses found */
 
 /*
@@ -93,17 +94,59 @@ static int nbuses = 0;		/* number of buses found */
  * arbitrary mappings via /dev/mem and without userland having to know or care
  * about translating bus addresses to physical addresses or the other way
  * around.
+ *
+ * pci_device.domain is the PCI segment, as the kernel gives it to its own
+ * drivers and as DRM's bus ids have it.  Where the kernel can't tell
+ * segments apart, it is the number of the /dev/pci*.
  */
+
+static int
+pci_bus_domain(int fd, int unit)
+{
+#ifdef PCI_IOC_SEGMENT
+	unsigned int segment;
+
+	if (ioctl(fd, PCI_IOC_SEGMENT, &segment) == 0)
+		return (int)segment;
+#endif
+#if defined(__i386__) || defined(__amd64__)
+	return 0;
+#else
+	return unit;
+#endif
+}
+
+static const PciBus *
+pci_find_bus(int domain, int bus)
+{
+	int i;
+
+	for (i = 0; i < nbuses; i++) {
+		if (buses[i].domain == domain && buses[i].num == bus)
+			return &buses[i];
+	}
+	return NULL;
+}
+
+/* The bus of a device that exists. */
+static int
+pci_device_fd(const struct pci_device *dev)
+{
+	const PciBus *b = pci_find_bus(dev->domain, dev->bus);
+
+	return b == NULL ? -1 : b->fd;
+}
 
 static int
 pci_read(int domain, int bus, int dev, int func, uint32_t reg, uint32_t *val)
 {
+	const PciBus *b = pci_find_bus(domain, bus);
 	uint32_t rval;
 
-	if ((domain < 0) || (domain >= nbuses))
+	if (b == NULL)
 		return -1;
 
-	if (pcibus_conf_read(buses[domain].fd, (unsigned int)bus,
+	if (pcibus_conf_read(b->fd, (unsigned int)bus,
 	    (unsigned int)dev, (unsigned int)func, reg, &rval) == -1)
 		return (-1);
 
@@ -115,11 +158,12 @@ pci_read(int domain, int bus, int dev, int func, uint32_t reg, uint32_t *val)
 static int
 pci_write(int domain, int bus, int dev, int func, uint32_t reg, uint32_t val)
 {
+	const PciBus *b = pci_find_bus(domain, bus);
 
-	if ((domain < 0) || (domain >= nbuses))
+	if (b == NULL)
 		return -1;
 
-	return pcibus_conf_write(buses[domain].fd, (unsigned int)bus,
+	return pcibus_conf_write(b->fd, (unsigned int)bus,
 	    (unsigned int)dev, (unsigned int)func, reg, val);
 }
 
@@ -127,9 +171,6 @@ static int
 pci_nfuncs(int domain, int bus, int dev)
 {
 	uint32_t hdr;
-
-	if ((domain < 0) || (domain >= nbuses))
-		return -1;
 
 	if (pci_read(domain, bus, dev, 0, PCI_BHLC_REG, &hdr) != 0)
 		return -1;
@@ -153,7 +194,7 @@ pci_device_netbsd_map_range(struct pci_device *dev,
 	if (map->flags & PCI_DEV_MAP_FLAG_WRITABLE)
 		prot |= PROT_WRITE;
 	map->memory = mmap(NULL, (size_t)map->size, prot, MAP_SHARED,
-	    buses[dev->domain].fd, (off_t)map->base);
+	    pci_device_fd(dev), (off_t)map->base);
 	if (map->memory == MAP_FAILED)
 		return errno;
 
@@ -217,7 +258,7 @@ pci_device_netbsd_read(struct pci_device *dev, void *data,
 
 		reg = (u_int)(offset & ~0x3);
 
-		if ((pcibus_conf_read(buses[dev->domain].fd,
+		if ((pcibus_conf_read(pci_device_fd(dev),
 		    (unsigned int)dev->bus, (unsigned int)dev->dev,
 		    (unsigned int)dev->func, reg, &rval)) == -1)
 			return errno;
@@ -250,7 +291,7 @@ pci_device_netbsd_write(struct pci_device *dev, const void *data,
 		reg = (u_int)offset;
 		memcpy(&val, data, 4);
 
-		if ((pcibus_conf_write(buses[dev->domain].fd,
+		if ((pcibus_conf_write(pci_device_fd(dev),
 		    (unsigned int)dev->bus, (unsigned int)dev->dev,
 		    (unsigned int)dev->func, reg, val)) == -1)
 			return errno;
@@ -469,23 +510,23 @@ pci_device_netbsd_read_rom(struct pci_device *dev, void *buffer)
 	rom_base = priv->rom_base;
 	rom_size = dev->rom_size;
 	pci_rom = 1;
-	if ((pcibus_conf_read(buses[dev->domain].fd, (unsigned int)dev->bus,
+	if ((pcibus_conf_read(pci_device_fd(dev), (unsigned int)dev->bus,
 	    (unsigned int)dev->dev, (unsigned int)dev->func,
 	    PCI_COMMAND_STATUS_REG, &command_val)) == -1)
 	    return errno;
 	if ((command_val & PCI_COMMAND_MEM_ENABLE) == 0) {
-	    if ((pcibus_conf_write(buses[dev->domain].fd,
+	    if ((pcibus_conf_write(pci_device_fd(dev),
 	        (unsigned int)dev->bus, (unsigned int)dev->dev,
 		(unsigned int)dev->func, PCI_COMMAND_STATUS_REG,
 		command_val | PCI_COMMAND_MEM_ENABLE)) == -1)
 		return errno;
 	}
-	if ((pcibus_conf_read(buses[dev->domain].fd, (unsigned int)dev->bus,
+	if ((pcibus_conf_read(pci_device_fd(dev), (unsigned int)dev->bus,
 	    (unsigned int)dev->dev, (unsigned int)dev->func,
 	    PCI_MAPREG_ROM, &bios_val)) == -1)
 	    return errno;
 	if ((bios_val & PCI_MAPREG_ROM_ENABLE) == 0) {
-	    if ((pcibus_conf_write(buses[dev->domain].fd,
+	    if ((pcibus_conf_write(pci_device_fd(dev),
 	        (unsigned int)dev->bus,
 		(unsigned int)dev->dev, (unsigned int)dev->func,
 		PCI_MAPREG_ROM, bios_val | PCI_MAPREG_ROM_ENABLE)) == -1)
@@ -496,7 +537,7 @@ pci_device_netbsd_read_rom(struct pci_device *dev, void *buffer)
     fprintf(stderr, "Using rom_base = 0x%lx 0x%lx (pci_rom=%d)\n",
         (long)rom_base, (long)rom_size, pci_rom);
 
-    bios = mmap(NULL, rom_size, PROT_READ, MAP_SHARED, buses[dev->domain].fd,
+    bios = mmap(NULL, rom_size, PROT_READ, MAP_SHARED, pci_device_fd(dev),
         (off_t)rom_base);
     if (bios == MAP_FAILED) {
 	int serrno = errno;
@@ -509,14 +550,14 @@ pci_device_netbsd_read_rom(struct pci_device *dev, void *buffer)
 
     if (pci_rom) {
 	if ((command_val & PCI_COMMAND_MEM_ENABLE) == 0) {
-	    if ((pcibus_conf_write(buses[dev->domain].fd,
+	    if ((pcibus_conf_write(pci_device_fd(dev),
 	        (unsigned int)dev->bus,
 		(unsigned int)dev->dev, (unsigned int)dev->func,
 		PCI_COMMAND_STATUS_REG, command_val)) == -1)
 		return errno;
 	}
 	if ((bios_val & PCI_MAPREG_ROM_ENABLE) == 0) {
-	    if ((pcibus_conf_write(buses[dev->domain].fd,
+	    if ((pcibus_conf_write(pci_device_fd(dev),
 	        (unsigned int)dev->bus,
 		(unsigned int)dev->dev, (unsigned int)dev->func,
 		PCI_MAPREG_ROM, bios_val)) == -1)
@@ -854,30 +895,15 @@ pci_device_netbsd_has_kernel_driver(struct pci_device *dev)
 	 * same as the better onbus version.
 	 */
 	char drvname[16];
-	int i;
-
-	if (dev->bus >= nbuses)
-		return 0;
+	int fd = pci_device_fd(dev);
 
 	/*
-	 * vga(4) should be considered "not bound".
+	 * vga(4) should be considered "not bound".  The descriptor is that
+	 * of the device's own bus.
 	 */
-	for (i = 0; i < nbuses; i++) {
-		if (buses[i].num == dev->bus) {
-			int rv;
-
-#ifdef PCI_IOC_DRVNAMEONBUS
-			rv = pci_drvnameonbus(buses[i].fd, dev->bus,
-			    dev->dev, dev->func, drvname, sizeof drvname);
-#else
-			rv = pci_drvname(buses[i].fd,
-			    dev->dev, dev->func, drvname, sizeof drvname);
-#endif
-			if (rv == 0 && strncmp(drvname, "vga", 3) != 0)
-				return 1;
-			return 0;
-		}
-	}
+	if (fd != -1 && pci_drvname(fd, dev->dev, dev->func, drvname,
+	    sizeof drvname) == 0 && strncmp(drvname, "vga", 3) != 0)
+		return 1;
 #endif
 	return 0;
 }
@@ -961,9 +987,9 @@ pci_system_netbsd_create(void)
 
 		ioctl(pcifd, PCI_IOC_BUSINFO, &businfo);
 		buses[n].fd = pcifd;
+		buses[n].domain = domain = pci_bus_domain(pcifd, n);
 		buses[n].num = bus = businfo.busno;
 		buses[n].maxdevs = businfo.maxdevs;
-		domain = n;
 		for (dev = 0; dev < businfo.maxdevs; dev++) {
 			nfuncs = pci_nfuncs(domain, bus, dev);
 			for (func = 0; func < nfuncs; func++) {
@@ -992,9 +1018,10 @@ pci_system_netbsd_create(void)
 	}
 
 	device = pci_sys->devices;
-	for (domain = 0; domain < nbuses; domain++) {
-		bus = buses[domain].num;
-		for (dev = 0; dev < buses[domain].maxdevs; dev++) {
+	for (n = 0; n < nbuses; n++) {
+		domain = buses[n].domain;
+		bus = buses[n].num;
+		for (dev = 0; dev < buses[n].maxdevs; dev++) {
 			nfuncs = pci_nfuncs(domain, bus, dev);
 			for (func = 0; func < nfuncs; func++) {
 				if (pci_read(domain, bus, dev, func,
