@@ -1,0 +1,33 @@
+VK_KHR_display is implemented with atomic modesetting only, but the result
+of asking the kernel for it is ignored.  Without it connectors have no
+CRTC_ID property, and vkGetPhysicalDeviceDisplayPropertiesKHR fails with
+VK_ERROR_OUT_OF_HOST_MEMORY, where vulkaninfo gives up.  That is so with
+nouveau, whose atomic modesetting is off unless asked for.  Such a device
+has no displays now, like one of which we are not master.
+
+--- a/src/vulkan/wsi/wsi_common_display.c
++++ b/src/vulkan/wsi/wsi_common_display.c
+@@ -3709,6 +3709,15 @@
+    if (wsi->fd != -1 && !local_drmIsMaster(wsi->fd))
+       wsi->fd = -1;
+ 
++   /* Everything below needs atomic modesetting.  A driver without it has
++    * no displays for us.
++    */
++   if (wsi->fd != -1 &&
++       drmSetClientCap(wsi->fd, DRM_CLIENT_CAP_ATOMIC, 1) != 0) {
++      drmDropMaster(wsi->fd);
++      wsi->fd = -1;
++   }
++
+    /* wsi->fd will get modified as part of vkAcquireDRMDisplayEXT() and
+     * vkReleaseDisplay(), but we need to keep it around for the
+     * device-equivalence check in vkAcquireDRMDisplayEXT.
+@@ -3718,7 +3727,6 @@
+    wsi->syncobj_fd = wsi->fd;
+ 
+    if (wsi->fd >= 0) {
+-      drmSetClientCap(wsi->fd, DRM_CLIENT_CAP_ATOMIC, 1);
+       /* Drop master, so that others (vkAcquireDRMDisplayEXT, KMS-native
+        * compositors after a VT switch) can get master when they open.
+        */

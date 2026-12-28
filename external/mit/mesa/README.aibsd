@@ -36,6 +36,10 @@ Makefile.inc (not generated) adds them to the generated builds:
 	compat/netbsd-util.patch, likewise: other places in src/util
 	that do not know NetBSD.
 
+	compat/wsi-display-atomic.patch, likewise: no VK_KHR_display
+	displays on a device without atomic modesetting, instead of
+	errors.
+
 	compat/zink.patch, likewise: when the loader and the pipe
 	loader choose zink.
 
