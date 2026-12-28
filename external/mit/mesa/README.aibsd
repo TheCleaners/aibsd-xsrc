@@ -28,6 +28,11 @@ Makefile.inc (not generated) adds them to the generated builds:
 	says why).  The changed files are kept with the generated ones,
 	in <arch>/kept/patched.
 
+	compat/available-memory.patch, applied likewise: how much
+	memory is available, for the drivers' memory budgets.  x86_64
+	only so far; the other architectures get the patches when
+	their build files are generated again.
+
 	compat/include/LLVMSPIRVLib: the headers of
 	external/mit/spirv-llvm-translator by their installed names.
 
