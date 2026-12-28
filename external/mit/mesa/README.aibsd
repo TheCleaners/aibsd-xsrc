@@ -33,6 +33,9 @@ Makefile.inc (not generated) adds them to the generated builds:
 	only so far; the other architectures get the patches when
 	their build files are generated again.
 
+	compat/netbsd-util.patch, likewise: other places in src/util
+	that do not know NetBSD.
+
 	compat/include/LLVMSPIRVLib: the headers of
 	external/mit/spirv-llvm-translator by their installed names.
 

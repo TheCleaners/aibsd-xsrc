@@ -1,0 +1,60 @@
+Places in src/util that know Linux or FreeBSD but not NetBSD:
+
+- os_same_file_description() asks fcntl(2) for F_DUPFD_QUERY.  Without
+  it amdgpu's drivers cannot tell whether two descriptors are one open
+  of the device, and say so.  Where the system does not know the
+  command the answer is still "unknown".
+- util_get_process_exec_path() asks sysctl kern.proc_args, not /proc,
+  which need not be mounted; drirc matches programs by it.
+- os_time_sleep() and os_time_nanosleep_until() use clock_nanosleep(2):
+  usleep(3) ends early on a signal, and the time to sleep until was
+  turned into a duration.
+
+--- a/src/util/os_file.c
++++ b/src/util/os_file.c
+@@ -243,7 +243,7 @@
+    if (fd1 == fd2)
+       return 0;
+ 
+-#if DETECT_OS_LINUX
++#if DETECT_OS_LINUX || DETECT_OS_NETBSD
+    /* Use F_DUPFD_QUERY if available. */
+    int r = fcntl(fd1, F_DUPFD_QUERY, fd2);
+ 
+--- a/src/util/os_time.c
++++ b/src/util/os_time.c
+@@ -64,7 +64,7 @@
+ void
+ os_time_nanosleep_until(int64_t deadline)
+ {
+-#if DETECT_OS_LINUX || DETECT_OS_MANAGARM
++#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_NETBSD
+    struct timespec time;
+    time.tv_sec = deadline / INT64_C(1000000000);
+    time.tv_nsec = deadline % INT64_C(1000000000);
+@@ -80,7 +80,7 @@
+ void
+ os_time_sleep(int64_t usecs)
+ {
+-#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA
++#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA || DETECT_OS_NETBSD
+    struct timespec time;
+    time.tv_sec = usecs / 1000000;
+    time.tv_nsec = (usecs % 1000000) * 1000;
+--- a/src/util/u_process.c
++++ b/src/util/u_process.c
+@@ -236,6 +236,14 @@
+    process_path[len - 1] = '\0';
+ 
+    return len;
++#elif DETECT_OS_NETBSD
++   int mib[4] = { CTL_KERN, KERN_PROC_ARGS, getpid(), KERN_PROC_PATHNAME };
++
++   if (sysctl(mib, 4, process_path, &len, NULL, 0) == -1 || len == 0)
++      return 0;
++
++   /* the length counts the terminating NUL */
++   return len - 1;
+ #elif DETECT_OS_POSIX
+    ssize_t r;
+ 
