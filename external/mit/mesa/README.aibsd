@@ -36,6 +36,9 @@ Makefile.inc (not generated) adds them to the generated builds:
 	compat/netbsd-util.patch, likewise: other places in src/util
 	that do not know NetBSD.
 
+	compat/zink.patch, likewise: when the loader and the pipe
+	loader choose zink.
+
 	compat/include/LLVMSPIRVLib: the headers of
 	external/mit/spirv-llvm-translator by their installed names.
 
@@ -53,4 +56,6 @@ import finds them.  libclc, the functions of OpenCL C, is compiled in
 as SPIR-V (kept/src/compiler/clc), which external/mit/mesa-libclc/
 spirv.sh makes from the source there, a fork of LLVM's with fixes for
 rusticl.  The devices of radeonsi, iris, nouveau and
-llvmpipe are offered; RUSTICL_ENABLE chooses others (r600).
+llvmpipe are offered, and those of zink where it is the card's own
+driver (NVIDIA's from Turing on); RUSTICL_ENABLE chooses others (r600,
+or zink on any card).

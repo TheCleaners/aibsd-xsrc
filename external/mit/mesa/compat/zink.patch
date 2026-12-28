@@ -1,0 +1,46 @@
+zink, OpenGL and OpenCL over a Vulkan driver:
+
+- The loader gives NVIDIA's cards from Turing on to zink.  Not when
+  zink or nvk, the Vulkan driver it needs there, is not built: nouveau's
+  own driver works on them up to Ada.
+- The pipe loader's second pass, which offers every card with zink, too,
+  leaves out those that the first offers with zink already.
+
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -160,6 +160,7 @@
+    bool prefer_zink = false;
+    bool require_zink = false;
+ 
++#if defined(HAVE_ZINK) && defined(HAVE_NVK)
+    /* Enable Zink by default on Turing and later GPUs
+     *
+     * We only use Zink if if the kernel supports VMA_TILEMODE, which is needed
+@@ -180,6 +181,7 @@
+          require_zink = true;
+       }
+    }
++#endif
+    assert(!require_zink || prefer_zink);
+ 
+    prefer_zink = debug_get_bool_option("NOUVEAU_USE_ZINK", prefer_zink);
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+@@ -232,6 +232,17 @@
+       if (fd < 0)
+          continue;
+ 
++      /* pipe_loader_drm_probe() has those that use zink anyway */
++      if (zink && pipe_loader_drm_probe_fd(&dev, fd, false)) {
++         const bool found = strcmp(dev->driver_name, "zink") == 0;
++
++         dev->ops->release(&dev);
++         if (found) {
++            close(fd);
++            continue;
++         }
++      }
++
+       if (!pipe_loader_drm_probe_fd_nodup(&dev, fd, zink)) {
+          close(fd);
+          continue;

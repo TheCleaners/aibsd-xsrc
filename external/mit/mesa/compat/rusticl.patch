@@ -6,6 +6,10 @@ patches):
 - The drivers that offer devices without RUSTICL_ENABLE: upstream has
   radeonsi alone to choose.  r600 is built and stays off: it does not
   compile the kernels rusticl clears images with on Evergreen.
+  zink, OpenCL over a Vulkan driver, is on for the cards whose own
+  driver it is (NVIDIA's from Turing on); without RUSTICL_ENABLE it
+  is not tried on others, which would be listed twice, as radeonsi and
+  as zink on radv.
 - The addresses of three functions, by which rusticl finds the build
   ids of clang, LLVM and the SPIR-V translator, are declared here:
   bindgen does not read LLVM 23's headers.
@@ -25,7 +29,22 @@ patches):
          }
 --- a/src/gallium/frontends/rusticl/mesa/pipe/device.rs
 +++ b/src/gallium/frontends/rusticl/mesa/pipe/device.rs
-@@ -71,8 +71,10 @@
+@@ -50,11 +50,11 @@
+     }
+ }
+ 
+-fn load_devs() -> impl Iterator<Item = PipeLoaderDevice> {
+-    let n = unsafe { pipe_loader_probe(ptr::null_mut(), 0, true) };
++fn load_devs(with_zink: bool) -> impl Iterator<Item = PipeLoaderDevice> {
++    let n = unsafe { pipe_loader_probe(ptr::null_mut(), 0, with_zink) };
+     let mut devices: Vec<*mut pipe_loader_device> = vec![ptr::null_mut(); n as usize];
+     unsafe {
+-        pipe_loader_probe(devices.as_mut_ptr(), n, true);
++        pipe_loader_probe(devices.as_mut_ptr(), n, with_zink);
+     }
+ 
+     devices.into_iter().filter_map(PipeLoaderDevice::new)
+@@ -71,8 +71,11 @@
          "freedreno",
          #[cfg(any(rusticl_enable_panfrost, rusticl_enable_auto))]
          "panfrost",
@@ -34,9 +53,21 @@ patches):
 +        "iris",
 +        "nouveau",
 +        "swrast",
++        "zink",
      ];
  
      // I wished we could use different iterators, but that's not really working out.
+@@ -118,7 +121,9 @@
+ }
+ 
+ pub fn load_screens() -> impl Iterator<Item = PipeScreenWithLdev> {
+-    let devs = load_devs();
++    // zink beside a device's own driver only if asked for, else every
++    // device would be there twice
++    let devs = load_devs(env::var_os("RUSTICL_ENABLE").is_some());
+     let mut enabled_devs = get_enabled_devs();
+ 
+     devs.filter(move |dev| {
 --- a/src/gallium/frontends/rusticl/rusticl_llvm_bindings.hpp
 +++ b/src/gallium/frontends/rusticl/rusticl_llvm_bindings.hpp
 @@ -4,7 +4,11 @@
