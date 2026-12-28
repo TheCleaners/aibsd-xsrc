@@ -23,8 +23,25 @@ Makefile.inc (not generated) adds them to the generated builds:
 	own, where libm is only a dependency of libgallium loaded with
 	RTLD_LOCAL.
 
+	compat/rusticl.patch, applied when the build files are
+	generated: what rusticl, Mesa's OpenCL, needs changed (its text
+	says why).  The changed files are kept with the generated ones,
+	in <arch>/kept/patched.
+
+	compat/include/LLVMSPIRVLib: the headers of
+	external/mit/spirv-llvm-translator by their installed names.
+
 nvk's shader compiler and more of it are in Rust; the crates they use
 are in external/mit/rust-crates (the versions subprojects/*.wrap in
 dist/ name), and the whole driver is built with MKRUST=yes only.
 import.conf's [meson.x86_64.switch.MKRUST] lists it.  An import needs
 rustc (tools/rust), bindgen and cbindgen.
+
+rusticl (libRusticlOpenCL) is built with MKRUST=yes only, too.  It
+compiles OpenCL C with the tree's clang and links SPIRV-Tools and
+LLVM's SPIR-V translator (external/mit/spirv-tools and
+spirv-llvm-translator), which compat/rusticl-sysroot.sh puts where an
+import finds them.  libclc, the functions of OpenCL C, is compiled in
+as SPIR-V (kept/src/compiler/clc): that of LLVM 22.1.8 (Apache-2.0
+with LLVM's exceptions).  The devices of radeonsi, iris, nouveau and
+llvmpipe are offered; RUSTICL_ENABLE chooses others (r600).

@@ -1,0 +1,61 @@
+Changes to rusticl, Mesa's OpenCL, applied at import (import.conf's
+patches):
+
+- Shared virtual memory, which upstream allows on Linux and FreeBSD,
+  works on NetBSD too: it needs an mmap(2) that takes an address.
+- The drivers that offer devices without RUSTICL_ENABLE: upstream has
+  radeonsi alone to choose.  r600 is built and stays off: it does not
+  compile the kernels rusticl clears images with on Evergreen.
+- The addresses of three functions, by which rusticl finds the build
+  ids of clang, LLVM and the SPIR-V translator, are declared here:
+  bindgen does not read LLVM 23's headers.
+- The driver's manifest names the library with its directory, which is
+  not one libOpenCL, in /usr/lib, searches.
+
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -1317,7 +1317,7 @@
+     pub fn svm_supported(&self) -> bool {
+         if cfg!(any(
+             not(target_pointer_width = "64"),
+-            not(any(target_os = "linux", target_os = "freebsd"))
++            not(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))
+         )) {
+             return false;
+         }
+--- a/src/gallium/frontends/rusticl/mesa/pipe/device.rs
++++ b/src/gallium/frontends/rusticl/mesa/pipe/device.rs
+@@ -71,8 +71,10 @@
+         "freedreno",
+         #[cfg(any(rusticl_enable_panfrost, rusticl_enable_auto))]
+         "panfrost",
+-        #[cfg(rusticl_enable_radeonsi)]
+         "radeonsi",
++        "iris",
++        "nouveau",
++        "swrast",
+     ];
+ 
+     // I wished we could use different iterators, but that's not really working out.
+--- a/src/gallium/frontends/rusticl/rusticl_llvm_bindings.hpp
++++ b/src/gallium/frontends/rusticl/rusticl_llvm_bindings.hpp
+@@ -4,7 +4,11 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
+-#include <clang/Basic/Version.h>
+ #include <llvm/Config/llvm-config.h>
+-#include <llvm/IR/LLVMContext.h>
+-#include <LLVMSPIRVLib/LLVMSPIRVLib.h>
++
++namespace clang { void getClangFullVersion(); }
++namespace llvm {
++namespace LLVMContext { void LLVMContext() __asm__("_ZN4llvm11LLVMContextC1Ev"); }
++void writeSpirv(int);
++void writeSpirv(void *) __asm__("_ZN4llvm10writeSpirvEPNS_6ModuleERKN5SPIRV14TranslatorOptsERNSt3__113basic_ostreamIcNS6_11char_traitsIcEEEERNS6_12basic_stringIcS9_NS6_9allocatorIcEEEE");
++}
+--- a/src/gallium/targets/rusticl/rusticl.icd.in
++++ b/src/gallium/targets/rusticl/rusticl.icd.in
+@@ -1 +1 @@
+-libRusticlOpenCL.so.@OPENCL_VERSION@
++/usr/X11R7/lib/libRusticlOpenCL.so.@OPENCL_VERSION@
