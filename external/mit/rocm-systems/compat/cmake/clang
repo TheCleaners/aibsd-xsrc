@@ -1,0 +1,12 @@
+#!/bin/sh
+# clang and llvm-mc by the names these projects look for: the tools', on
+# the target's headers.
+case ${0##*/} in
+llvm-mc)
+	exec "$NETBSD_TOOLDIR/bin/nbllvm-mc" "$@"
+	;;
+*)
+	exec "$NETBSD_TOOLDIR/bin/$NETBSD_TRIPLE-clang" \
+	    --sysroot="$NETBSD_SYSROOT" -stdlib=libc++ "$@"
+	;;
+esac

@@ -1,0 +1,5 @@
+# Files of the ROCm systems import that are not under a permissive
+# license, and why they may be in the tree (tools/import/vendor license).
+# None: the files the check calls "unknown" have no notice of their own
+# and are under their project's LICENSE file (MIT, or NCSA for
+# rocr-runtime's runtime and rocminfo).

@@ -1,0 +1,1209 @@
+ROCR and libhsakmt on NetBSD: its system calls, no memory policies or
+sysfs CPU caches, and a pipe rather than /dev/random to test addresses
+(a write to it may wait there).
+
+--- a/rocr-runtime/libhsakmt/CMakeLists.txt
++++ b/rocr-runtime/libhsakmt/CMakeLists.txt
+@@ -161,12 +161,20 @@
+ find_package(PkgConfig)
+ # Check for libraries required for building
+ find_library(LIBC NAMES c REQUIRED)
++if(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
++  # No memory policies: NETBSD_COMPAT_DIR has a <numa.h> that says so.
++  # And the compiler links libc.
++  set(NUMA "")
++  set(LIBC "")
++  target_include_directories(${HSAKMT_TARGET} PRIVATE ${NETBSD_COMPAT_DIR})
++else()
+ find_package(NUMA)
+ if(NUMA_FOUND)
+   set(NUMA "${NUMA_LIBRARIES}")
+ else()
+   find_library(NUMA NAMES numa REQUIRED)
+ endif()
++endif()
+ message(STATUS "LIBC: " ${LIBC})
+ message(STATUS "NUMA: " ${NUMA})
+ 
+--- a/rocr-runtime/libhsakmt/include/hsakmt/hsakmttypes.h
++++ b/rocr-runtime/libhsakmt/include/hsakmt/hsakmttypes.h
+@@ -52,7 +52,7 @@
+     typedef signed __int64     HSAint64;
+     typedef unsigned __int64   HSAuint64;
+ 
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__NetBSD__)
+ 
+ #include <stdbool.h>
+ #include <stdint.h>
+--- a/rocr-runtime/libhsakmt/src/events.c
++++ b/rocr-runtime/libhsakmt/src/events.c
+@@ -27,6 +27,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <sys/ioctl.h>
+ #include <errno.h>
+ #include <unistd.h>
+ #include <sys/mman.h>
+@@ -426,6 +427,37 @@
+ 						 NumEvents, WaitOnAll, Milliseconds, NULL);
+ }
+ 
++static int wait_events_ioctl(HsaKFDContext *ctx,
++			     struct kfd_ioctl_wait_events_args *args)
++{
++#ifdef __NetBSD__
++	/* An interrupted ioctl returns no results, so the time that is left
++	 * must be counted here, or each signal would start the wait anew.
++	 */
++	const uint32_t timeout = args->timeout;
++	struct timespec start, now;
++	uint64_t passed;
++	int ret;
++
++	if (hsakmt_use_model || timeout == 0 || timeout == HSA_EVENTTIMEOUT_INFINITE)
++		return hsakmt_ioctl(ctx->fd, AMDKFD_IOC_WAIT_EVENTS, args);
++
++	clock_gettime(CLOCK_MONOTONIC, &start);
++	while ((ret = ioctl(ctx->fd, AMDKFD_IOC_WAIT_EVENTS, args)) == -1 &&
++	       (errno == EINTR || errno == EAGAIN)) {
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		passed = (uint64_t)(now.tv_sec - start.tv_sec) * 1000 +
++			 (now.tv_nsec - start.tv_nsec) / 1000000;
++		args->timeout = passed >= timeout ? 0 : timeout - (uint32_t)passed;
++	}
++	if (ret == -1 && errno == EBADF)
++		hsakmt_is_forked_child();
++	return ret;
++#else
++	return hsakmt_ioctl(ctx->fd, AMDKFD_IOC_WAIT_EVENTS, args);
++#endif
++}
++
+ HSAKMT_STATUS HSAKMTAPI hsaKmtWaitOnMultipleEvents_ExtCtx(HsaKFDContext *ctx,
+ 						 HsaEvent *Events[],
+ 						 HSAuint32 NumEvents,
+@@ -458,7 +490,7 @@
+ 	args.num_events = NumEvents;
+ 	args.events_ptr = (uint64_t)(uintptr_t)event_data;
+ 
+-	if (hsakmt_ioctl(ctx->fd, AMDKFD_IOC_WAIT_EVENTS, &args) == -1)
++	if (wait_events_ioctl(ctx, &args) == -1)
+ 		result = HSAKMT_STATUS_ERROR;
+ 	else if (args.wait_result == KFD_IOC_WAIT_RESULT_TIMEOUT)
+ 		result = HSAKMT_STATUS_WAIT_TIMEOUT;
+--- a/rocr-runtime/libhsakmt/src/fmm.c
++++ b/rocr-runtime/libhsakmt/src/fmm.c
+@@ -48,7 +48,9 @@
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
+ #include <sys/stat.h>
++#if !defined(__NetBSD__)
+ #include "hsakmt/linux/udmabuf.h"
++#endif
+ 
+ #ifndef MPOL_F_STATIC_NODES
+ /* Bug in numaif.h, this should be defined in there. Definition copied
+@@ -1620,7 +1622,7 @@
+ 		 * memory in the parent process and lead to out-of-memory
+ 		 * conditions.
+ 		 */
+-		madvise(mem, size, MADV_DONTFORK);
++		hsakmt_madvise_dontfork(mem, size);
+ 
+ 	return ret;
+ }
+@@ -1655,6 +1657,7 @@
+ 	return mem;
+ }
+ 
++#if !defined(__NetBSD__)
+ /* use udmabuf driver to allocate buf */
+ static void* udmabuf_allocation(HsaKFDContext *ctx,
+                                uint32_t gpu_id, uint32_t node_id, uint64_t size,
+@@ -1775,6 +1778,7 @@
+ 
+ 	return NULL;
+ }
++#endif
+ 
+ void *hsakmt_fmm_allocate_device(HsaKFDContext *ctx,
+ 			  uint32_t gpu_id, uint32_t node_id, void *address,
+@@ -1829,6 +1833,7 @@
+ 		ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS_BEST_EFFORT;
+ 
+ 	mem = NULL;
++#if !defined(__NetBSD__)
+ 	if (hsakmt_udmabuf_dev_fd > 0 && aperture == svm.dgpu_aperture && !hsakmt_is_dgpu
+ 		 && aperture->ops == &mmap_aperture_ops) {
+ 		mem  = udmabuf_allocation(ctx, gpu_id, node_id, size, aperture, alignment,
+@@ -1838,6 +1843,7 @@
+ 			pr_debug("udmabuf_allocation allocation fail\n");
+ 	}
+ 
++#endif
+ 	/* env HSA_USE_UDMABUF not set, or not apu, or cannot use udmabuf,
+ 	 * fall back to use device driver to allocate memory
+ 	 */
+@@ -1942,8 +1948,10 @@
+ 	if (address)
+ 		return NULL;
+ 
++#ifndef __NetBSD__	/* W|X is refused, and only the GPU executes this */
+ 	if (mflags.ui32.ExecuteAccess)
+ 		mmap_prot |= PROT_EXEC;
++#endif
+ 
+ 	if (!mflags.ui32.ReadOnly)
+ 		mmap_prot |= PROT_WRITE;
+@@ -2811,7 +2819,12 @@
+ 	 * value, enable userptr for all paged memory allocations
+ 	 */
+ 	pagedUserptr = getenv("HSA_USERPTR_FOR_PAGED_MEM");
++#ifdef __NetBSD__
++	/* The kernel has no userptr memory: take GTT unless told otherwise. */
++	svm.userptr_for_paged_mem = (pagedUserptr && strcmp(pagedUserptr, "0"));
++#else
+ 	svm.userptr_for_paged_mem = (!pagedUserptr || strcmp(pagedUserptr, "0"));
++#endif
+ 
+ 	if (hsakmt_use_model)
+ 		svm.userptr_for_paged_mem = false;
+--- a/rocr-runtime/libhsakmt/src/hsakmtmodel.c
++++ b/rocr-runtime/libhsakmt/src/hsakmtmodel.c
+@@ -39,6 +39,7 @@
+ #include <unistd.h>
+ #include <dlfcn.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <fcntl.h>
+ 
+ bool hsakmt_use_model;
+@@ -503,8 +504,12 @@
+ 		// unclear whether the current implementation causes kernel data
+ 		// structures to grow. But in practice, it almost certainly never
+ 		// matters.
++#ifdef __NetBSD__
++		int ret = fdiscard(hsakmt_primary_kfd_ctx.fd, mem_data->file_offset, mem_data->size);
++#else
+ 		int ret = fallocate(hsakmt_primary_kfd_ctx.fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+ 							mem_data->file_offset, mem_data->size);
++#endif
+ 		if (ret != 0)
+ 		{
+ 			perror("model: failed to punch hole in memfd");
+--- a/rocr-runtime/libhsakmt/src/libhsakmt.h
++++ b/rocr-runtime/libhsakmt/src/libhsakmt.h
+@@ -33,6 +33,7 @@
+ #include <pthread.h>
+ #include <stdint.h>
+ #include <limits.h>
++#include <sys/mman.h>
+ 
+ extern int hsakmt_udmabuf_dev_fd;
+ extern unsigned long hsakmt_kfd_open_count;
+@@ -256,4 +257,14 @@
+ /* Calculate VGPR and SGPR register file size per CU */
+ uint32_t hsakmt_get_vgpr_size_per_cu(uint32_t gfxv);
+ #define SGPR_SIZE_PER_CU 0x4000
++/* Leave a range out of the address space of children */
++static inline int hsakmt_madvise_dontfork(void *addr, size_t len)
++{
++#ifdef __NetBSD__
++	return minherit(addr, len, MAP_INHERIT_NONE);
++#else
++	return madvise(addr, len, MADV_DONTFORK);
++#endif
++}
++
+ #endif
+--- a/rocr-runtime/libhsakmt/src/perfctr.c
++++ b/rocr-runtime/libhsakmt/src/perfctr.c
+@@ -26,7 +26,12 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
++#ifdef __NetBSD__
++#define PERF_EVENT_IOC_ENABLE	0
++#define PERF_EVENT_IOC_DISABLE	0
++#else
+ #include <linux/perf_event.h>
++#endif
+ #include <sys/syscall.h>
+ #include "libhsakmt.h"
+ #include "pmc_table.h"
+@@ -231,6 +236,11 @@
+ {
+ 	uint32_t i;
+ 
++#ifdef __NetBSD__
++	/* No perf_event_open(2), so no descriptor is a counter. */
++	return HSAKMT_STATUS_UNAVAILABLE;
++#endif
++
+ 	for (i = 0; i < block->num_counters; i++) {
+ 		if (block->perf_event_fd[i] < 0)
+ 			return HSAKMT_STATUS_UNAVAILABLE;
+--- a/rocr-runtime/libhsakmt/src/queues.c
++++ b/rocr-runtime/libhsakmt/src/queues.c
+@@ -303,8 +303,13 @@
+ 	 *
+ 	 * MAP_ANONYMOUS initializes the memory to zero.
+ 	 */
+-	ptr = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+-				MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
++#ifdef __NetBSD__
++	/* The GPU executes this, not the CPU; W|X is refused (PaX MPROTECT). */
++	const int prot = PROT_READ | PROT_WRITE;
++#else
++	const int prot = PROT_READ | PROT_WRITE | PROT_EXEC;
++#endif
++	ptr = mmap(NULL, size, prot, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+ 
+ 	if (ptr == MAP_FAILED)
+ 		return NULL;
+@@ -594,7 +599,7 @@
+ 				 * To avoid fork child process COW MMU notifier
+ 				 * callback evict parent process queues.
+ 				 */
+-				if (madvise(addr, size, MADV_DONTFORK))
++				if (hsakmt_madvise_dontfork(addr, size))
+ 					pr_err("madvise failed -%d\n", errno);
+ 
+ 				fill_cwsr_header(q, addr, Event, ErrPayload, node.NumXcc);
+--- a/rocr-runtime/libhsakmt/src/topology.c
++++ b/rocr-runtime/libhsakmt/src/topology.c
+@@ -36,6 +36,9 @@
+ 
+ #include <errno.h>
+ #include <sys/sysinfo.h>
++#if defined(__NetBSD__) && (defined(__x86_64__) || defined(__i386__))
++#include <cpuid.h>
++#endif
+ #include <xf86drm.h>
+ #include <amdgpu.h>
+ #include <amdgpu_drm.h>
+@@ -868,7 +871,10 @@
+ 	}
+ 
+ 	for (i = 0; i < num_procs; i++, cpuinfo++) {
+-		if (props->CComputeIdLo == cpuinfo->apicid) {
++#ifndef __NetBSD__	/* any processor's name will do */
++		if (props->CComputeIdLo == cpuinfo->apicid)
++#endif
++		{
+ 			if (!props->DeviceId) /* CPU-only node */
+ 				strncpy((char *)props->AMDName, cpuinfo->model_name, sizeof(props->AMDName));
+ 			/* Convert from UTF8 to UTF16 */
+@@ -895,6 +901,41 @@
+ 	return -1;
+ }
+ 
++#ifdef __NetBSD__
++/* The processors of a machine have one vendor and one name, and CPUID tells
++ * both.  The APIC IDs are left out: topology_get_cpu_model_name() needs none.
++ */
++static HSAKMT_STATUS topology_parse_cpuinfo(struct proc_cpuinfo *cpuinfo,
++					    uint32_t num_procs)
++{
++	char name[49] = "", *p = name;
++#if defined(__x86_64__) || defined(__i386__)
++	uint32_t r[4], max, i;
++	char vendor[14] = "";
++
++	if (__get_cpuid(0, &max, &r[1], &r[3], &r[2])) {
++		memcpy(vendor, &r[1], 4);
++		memcpy(vendor + 4, &r[2], 4);
++		memcpy(vendor + 8, &r[3], 4);
++		vendor[12] = '\n';	/* as the lines of /proc/cpuinfo */
++		processor_vendor = topology_search_processor_vendor(vendor);
++	}
++	if (__get_cpuid_max(0x80000000, NULL) >= 0x80000004)
++		for (i = 0; i < 3; i++) {
++			__cpuid(0x80000002 + i, r[0], r[1], r[2], r[3]);
++			memcpy(name + 16 * i, r, 16);
++		}
++	while (*p == ' ')
++		p++;
++#endif
++	if (processor_vendor < 0)
++		processor_vendor = GENUINE_INTEL;
++	for (uint32_t n = 0; n < num_procs; n++)
++		snprintf(cpuinfo[n].model_name, sizeof(cpuinfo[n].model_name),
++			 "%s", p);
++	return HSAKMT_STATUS_SUCCESS;
++}
++#else
+ /* topology_parse_cpuinfo - Parse /proc/cpuinfo and fill up required
+  *			topology information
+  * cpuinfo [OUT]: output buffer to hold cpu information
+@@ -1030,6 +1071,7 @@
+ 	fclose(fd);
+ 	return ret;
+ }
++#endif /* !__NetBSD__ */
+ 
+ static int topology_get_node_props_from_drm(HsaNodeProperties *props)
+ {
+--- a/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
++++ b/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
+@@ -98,6 +98,7 @@
+ 
+ if (UNIX)
+   pkg_check_modules(drm REQUIRED IMPORTED_TARGET libdrm)
++  pkg_check_modules(drm_amdgpu REQUIRED IMPORTED_TARGET libdrm_amdgpu)
+ else()
+   target_include_directories(${CORE_RUNTIME_TARGET} PRIVATE ${LIBELF_INCLUDE_DIR})
+   if (${BUILD_SHARED_LIBS})
+@@ -109,12 +110,17 @@
+ 
+ ## Compiler preproc definitions.
+ if (UNIX)
+-  target_compile_definitions(${CORE_RUNTIME_TARGET} PRIVATE "${HSA_COMMON_DEFS}" __linux__ HSA_EXPORT=1 HSA_EXPORT_FINALIZER=1 HSA_EXPORT_IMAGES=1 HSA_DEPRECATED=
++  target_compile_definitions(${CORE_RUNTIME_TARGET} PRIVATE "${HSA_COMMON_DEFS}" $<$<PLATFORM_ID:Linux>:__linux__> HSA_EXPORT=1 HSA_EXPORT_FINALIZER=1 HSA_EXPORT_IMAGES=1 HSA_DEPRECATED=
+   ROCR_BUILD_ID="${PACKAGE_VERSION_STRING}-${VERSION_JOB}-${VERSION_HASH}" )
+   
+   ## Check for memfd_create syscall
+   include(CheckSymbolExists)
++  if (CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
++    target_include_directories(${CORE_RUNTIME_TARGET} PRIVATE ${NETBSD_COMPAT_DIR})
++    CHECK_SYMBOL_EXISTS ( "memfd_create" "sys/mman.h" HAVE_MEMFD_CREATE )
++  else()
+   CHECK_SYMBOL_EXISTS ( "__NR_memfd_create" "sys/syscall.h" HAVE_MEMFD_CREATE )
++  endif()
+   if ( HAVE_MEMFD_CREATE )
+     target_compile_definitions(${CORE_RUNTIME_TARGET} PRIVATE HAVE_MEMFD_CREATE )
+   endif()
+@@ -347,7 +353,7 @@
+ # Link to hsakmt-staticdrm target for static library builds
+ if( BUILD_SHARED_LIBS )
+   if (UNIX)
+-    target_link_libraries ( ${CORE_RUNTIME_TARGET} PRIVATE hsakmt::hsakmt PkgConfig::drm)
++    target_link_libraries ( ${CORE_RUNTIME_TARGET} PRIVATE hsakmt::hsakmt PkgConfig::drm PkgConfig::drm_amdgpu)
+     if( BUILD_THUNK_VIRTIO )
+       message(STATUS "Building with virtio support")
+       target_link_libraries ( ${CORE_RUNTIME_TARGET} PRIVATE hsakmt_virtio)
+--- a/rocr-runtime/runtime/hsa-runtime/core/driver/kfd/amd_kfd_driver.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/driver/kfd/amd_kfd_driver.cpp
+@@ -45,7 +45,7 @@
+ #include <memory>
+ #include <string>
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <amdgpu_drm.h>
+ #include <link.h>
+ #include <sys/ioctl.h>
+@@ -66,7 +66,7 @@
+ namespace rocr {
+ namespace AMD {
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ static_assert(
+     (sizeof(core::ShareableHandle::handle) >= sizeof(amdgpu_bo_handle)) &&
+         (alignof(core::ShareableHandle::handle) >= alignof(amdgpu_bo_handle)),
+@@ -436,7 +436,7 @@
+ 
+ hsa_status_t KfdDriver::ImportDMABuf(int dmabuf_fd, core::Agent &agent,
+                                      core::ShareableHandle &handle) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   auto &gpu_agent = static_cast<GpuAgent &>(agent);
+   amdgpu_bo_import_result res;
+   auto ret = DRM_CALL(amdgpu_bo_import(
+@@ -454,7 +454,7 @@
+ hsa_status_t KfdDriver::Map(core::ShareableHandle handle, void *mem,
+                             size_t offset, size_t size,
+                             hsa_access_permission_t perms) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   const auto ldrm_bo = reinterpret_cast<amdgpu_bo_handle>(handle.handle);
+   if (!ldrm_bo)
+     return HSA_STATUS_ERROR;
+@@ -470,7 +470,7 @@
+ 
+ hsa_status_t KfdDriver::Unmap(core::ShareableHandle handle, void *mem,
+                               size_t offset, size_t size) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   const auto ldrm_bo = reinterpret_cast<amdgpu_bo_handle>(handle.handle);
+   if (!ldrm_bo)
+     return HSA_STATUS_ERROR;
+@@ -485,7 +485,7 @@
+ }
+ 
+ hsa_status_t KfdDriver::ReleaseShareableHandle(core::ShareableHandle &handle) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   const auto ldrm_bo = reinterpret_cast<amdgpu_bo_handle>(handle.handle);
+   if (!ldrm_bo)
+     return HSA_STATUS_ERROR;
+--- a/rocr-runtime/runtime/hsa-runtime/core/inc/amd_available_drivers.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/inc/amd_available_drivers.h
+@@ -45,7 +45,7 @@
+ 
+ #include "core/inc/amd_kfd_driver.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ #include "core/inc/amd_xdna_driver.h"
+ #endif
+ 
+--- a/rocr-runtime/runtime/hsa-runtime/core/inc/runtime.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/inc/runtime.h
+@@ -51,7 +51,7 @@
+ #include <tuple>
+ #include <utility>
+ #include <thread>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <sys/un.h>
+ #include <xf86drm.h>
+ #include <amdgpu.h>
+@@ -524,7 +524,7 @@
+   static bool IsGPUDriver(DriverType driver_type) {
+     return driver_type == core::DriverType::KFD
+ 
+-#if defined(HSAKMT_VIRTIO_ENABLED) && defined(__linux__)
++#if defined(HSAKMT_VIRTIO_ENABLED) && (defined(__linux__) || defined(__NetBSD__))
+         || driver_type == core::DriverType::KFD_VIRTIO
+ #endif
+         ;
+--- a/rocr-runtime/runtime/hsa-runtime/core/inc/signal.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/inc/signal.h
+@@ -72,6 +72,11 @@
+ #endif
+ 
+ // Allow hsa_signal_t to be keys in STL structures.
++/// libc++'s ordered containers replace std::less<T>, specialized or not, by
++/// std::less<>, which needs the operator.
++__forceinline bool operator<(const hsa_signal_t& x, const hsa_signal_t& y) {
++  return x.handle < y.handle;
++}
+ namespace std {
+ template <> struct less<hsa_signal_t> {
+   __forceinline bool operator()(const hsa_signal_t& x, const hsa_signal_t& y) const {
+--- a/rocr-runtime/runtime/hsa-runtime/core/inc/thunk_loader.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/inc/thunk_loader.h
+@@ -44,7 +44,7 @@
+ #define HSA_RUNTIME_CORE_INC_THUNK_LOADER_H
+ 
+ #include <string>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <amdgpu.h>
+ #else
+ #include "hsakmt/drm/amdgpu.h"
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aie_aql_queue.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aie_aql_queue.cpp
+@@ -43,7 +43,7 @@
+ #include "core/inc/amd_aie_aql_queue.h"
+ #include "core/inc/amd_xdna_driver.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aql_queue.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aql_queue.cpp
+@@ -42,7 +42,7 @@
+ 
+ #include "core/inc/amd_aql_queue.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+@@ -565,7 +565,7 @@
+ }
+ 
+ void AqlQueue::CloseRingBufferFD(const char* ring_buf_shm_path, int fd) const {
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ #if !defined(HAVE_MEMFD_CREATE)
+   shm_unlink(ring_buf_shm_path);
+ #endif
+@@ -577,10 +577,14 @@
+ 
+ int AqlQueue::CreateRingBufferFD(const char* ring_buf_shm_path,
+                                  uint32_t ring_buf_phys_size_bytes) const {
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+   int fd;
+ #ifdef HAVE_MEMFD_CREATE
++#ifdef __NetBSD__
++  fd = memfd_create(ring_buf_shm_path, 0);
++#else
+   fd = syscall(__NR_memfd_create, ring_buf_shm_path, 0);
++#endif
+ 
+   if (fd == -1) return -1;
+ 
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_blit_kernel.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_blit_kernel.cpp
+@@ -903,7 +903,7 @@
+     // Ensure the packet body is written as header may get reordered when writing over PCIE
+     _mm_sfence();
+   }
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   __atomic_store_n(&(queue_buffer[index & queue_bitmask_].full_header),
+                     kDispatchPacketHeader | packet.setup << 16, __ATOMIC_RELEASE);
+ #else
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp
+@@ -75,7 +75,7 @@
+ #include "amd_trap_handler_v2.h"
+ #include "amd_blit_shaders_v2.h"
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ // libdrm headers
+ #include <xf86drm.h>
+ #include <amdgpu.h>
+@@ -193,7 +193,7 @@
+                              : HSA_AMD_COHERENCY_TYPE_NONCOHERENT);
+ 
+   max_queues_ = core::Runtime::runtime_singleton_->flag().max_queues();
+-#if !defined(HSA_LARGE_MODEL) || !defined(__linux__)
++#if !defined(HSA_LARGE_MODEL) || !(defined(__linux__) || defined(__NetBSD__))
+   if (max_queues_ == 0) {
+     max_queues_ = 10;
+   }
+@@ -208,7 +208,7 @@
+   // Initialize libdrm device handle
+   InitLibDrm();
+ 
+-#if !defined(__linux__)
++#if !(defined(__linux__) || defined(__NetBSD__))
+   wallclock_frequency_ = 0;
+ #else
+   bool model_enabled;
+@@ -514,7 +514,7 @@
+   queue_scratch_len_ = AlignUp(32 * 64 * num_cu * scratch_per_thread_, 65536);
+   size_t max_scratch_len = queue_scratch_len_ * max_queues_;
+ 
+-#if defined(HSA_LARGE_MODEL) && defined(__linux__)
++#if defined(HSA_LARGE_MODEL) && (defined(__linux__) || defined(__NetBSD__))
+   // For 64-bit linux use max queues unless otherwise specified
+   if ((max_scratch_len == 0) || (max_scratch_len > MaxScratchDevice())) {
+     max_scratch_len = MaxScratchDevice();  // 4GB per XCC aperture max
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_hsa_loader.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_hsa_loader.cpp
+@@ -45,7 +45,7 @@
+ 
+ #include <assert.h>
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <link.h>
+ #include <linux/limits.h>
+ #include <sys/mman.h>
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_loader_context.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_loader_context.cpp
+@@ -187,8 +187,13 @@
+ #if defined(_WIN32) || defined(_WIN64)
+   ptr_ = (void*)VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+ #else
++#ifdef __NetBSD__
++  const int prot = PROT_READ | PROT_WRITE;  // W|X is refused; only the GPU executes this
++#else
++  const int prot = PROT_EXEC | PROT_READ | PROT_WRITE;
++#endif
+   ptr_ =
+-    mmap(nullptr, size, PROT_EXEC | PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_NORESERVE | MAP_PRIVATE, -1, 0);
++    mmap(nullptr, size, prot, MAP_ANONYMOUS | MAP_NORESERVE | MAP_PRIVATE, -1, 0);
+ #endif // _WIN32 || _WIN64
+   if (nullptr == ptr_) {
+     return false;
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp
+@@ -40,7 +40,7 @@
+ //
+ ////////////////////////////////////////////////////////////////////////////////
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <unistd.h>
+ #else
+ #include <cstdint>
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_topology.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_topology.cpp
+@@ -70,7 +70,7 @@
+ #include "core/inc/amd_virtio_driver.h"
+ #endif
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <link.h>
+ #else
+ #include "loader/executable.hpp"
+@@ -85,13 +85,13 @@
+ const std::array<std::function<hsa_status_t(std::unique_ptr<core::Driver>&)>,
+ #if _WIN32
+                  1
+-#elif __linux__
++#elif defined(__linux__) || defined(__NetBSD__)
+                  static_cast<size_t>(core::DriverType::NUM_DRIVER_TYPES)
+ #endif
+                  >
+     discover_driver_funcs = {
+         KfdDriver::DiscoverDriver
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+         , XdnaDriver::DiscoverDriver
+ #ifdef HSAKMT_VIRTIO_ENABLED
+         , KfdVirtioDriver::DiscoverDriver
+@@ -184,7 +184,7 @@
+ }
+ 
+ void DiscoverAie(uint32_t node_id, HsaNodeProperties& node_prop) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   AieAgent* aie = new AieAgent(node_id, node_prop);
+   core::Runtime::runtime_singleton_->RegisterAgent(aie, true);
+ #endif
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/hsa.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/hsa.cpp
+@@ -192,7 +192,7 @@
+ static_assert(sizeof(void*) == 4, "HSA_LARGE_MODEL is set incorrectly!");
+ #endif
+ 
+-#if !defined(HSA_LARGE_MODEL) || !defined(__linux__)
++#if !defined(HSA_LARGE_MODEL) || !(defined(__linux__) || defined(__NetBSD__))
+ // static_assert(false, "Only HSA_LARGE_MODEL (64bit mode) and Linux supported.");
+ #endif
+ 
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/hsa_ext_amd.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/hsa_ext_amd.cpp
+@@ -838,7 +838,7 @@
+         reinterpret_cast<hsa_status_t (*)(hsa_region_t memory_pool,
+                                           void *data)>(callback),
+         data);
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   case core::Agent::kAmdAieDevice:
+     return reinterpret_cast<const AMD::AieAgent *>(agent)->VisitRegion(
+         false,
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp
+@@ -48,7 +48,7 @@
+ #include <string>
+ #include <vector>
+ #include <list>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <link.h>
+ #include <dlfcn.h>
+ #include <amdgpu_drm.h>
+@@ -103,7 +103,7 @@
+ ROCPROFILER_REGISTER_DEFINE_IMPORT(hsa, ROCP_REG_VERSION)
+ #endif
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ const char rocrbuildid[] __attribute__((used)) = "ROCR BUILD ID: " STRING(ROCR_BUILD_ID);
+ #else
+ #include "loader/executable.hpp"
+@@ -377,7 +377,7 @@
+     //track the exporter BO to clear meta data via set_metadata
+     //clear the set metadata here if possible if theres an existing ldrm_bo
+     if (it->second.ldrm_bo) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+       if (!thunkLoader()->IsDXG()) {
+         struct amdgpu_bo_info info = {0};
+         auto err = DRM_CALL(amdgpu_bo_query_info(it->second.ldrm_bo, &info));
+@@ -1211,7 +1211,7 @@
+ 
+ // Send the dmabuf_fd to from process via Unix socket
+ static int SendDmaBufFd(int socket, int dmabuf_fd) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   char iov_buf[1];
+   struct msghdr msg = {0};
+   char buf[CMSG_SPACE(sizeof(dmabuf_fd))];
+@@ -1247,7 +1247,7 @@
+ 
+ // Receive the dmabuf_fd to from process via Unix socket
+ static int ReceiveDmaBufFd(int socket) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   struct msghdr msg = {0};
+ 
+   // The struct iovec is needed, even if it points to minimal data
+@@ -1405,7 +1405,7 @@
+   if (err != HSA_STATUS_SUCCESS) return err;
+ 
+   if (agent->device_type() == Agent::kAmdGpuDevice) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+     if (!thunkLoader()->IsDXG()) {
+       AMD::GpuAgent* agent_ = reinterpret_cast<AMD::GpuAgent*>(agent);
+       amdgpu_bo_import_result res;
+@@ -1440,7 +1440,7 @@
+   close(dmabuf_fd);
+ 
+   ScopedAcquire<KernelMutex> lock(&ipc_sock_server_lock_);
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   if (!ipc_sock_server_conns_.size()) { // create new runtime socket server
+     struct sockaddr_un address;
+     ipc_sock_server_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
+@@ -1500,7 +1500,7 @@
+     char buf[IPC_SOCK_SERVER_DMABUF_FD_HANDLE_LENGTH];
+     memset(buf, 0, sizeof(buf));
+     int timeoutLimitMs = 10000, timeoutMs = 0, timeoutIntervalMs = 1;
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+     struct sockaddr_un address;
+     memset(&address, 0, sizeof(struct sockaddr_un));
+     address.sun_family = AF_UNIX;
+@@ -1596,7 +1596,7 @@
+ 
+       if (ret) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+       if (ipc_dmabuf_supported_ && !isSysMem) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+         if (!thunkLoader()->IsDXG()) {
+           // use the bo from the allocation map
+           // Only check metadata for GPU memory
+@@ -1654,7 +1654,7 @@
+     dmaBufFDHandle = (dmaBufFDHandleHi << 32) | dmaBufFDHandleLo;
+   }
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   if (num_agents == 0) {
+     bool isDmabufSysMem = ipc_dmabuf_supported_ && importHandle.handle[3];
+ 
+@@ -1715,7 +1715,7 @@
+     const auto& it = allocation_map_.find(ptr);
+     if (it != allocation_map_.end()) {
+       if (it->second.region != nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+       if (it->second.ldrm_bo) {
+          if (DRM_CALL(amdgpu_bo_va_op(it->second.ldrm_bo, 0, it->second.size,
+                              reinterpret_cast<uint64_t>(ptr), 0, AMDGPU_VA_OP_UNMAP)))
+@@ -2361,8 +2361,12 @@
+   g_use_mwaitx = true;
+   ::_amdgpu_r_debug = {11,
+                      nullptr,
++#ifdef __NetBSD__
++                     &_loader_debug_state,
++#else
+                      reinterpret_cast<uintptr_t>(
+                                 &_loader_debug_state),
++#endif
+                      r_debug::RT_CONSISTENT,
+                      0};
+   log_file = stderr;
+@@ -2583,7 +2587,7 @@
+ 
+ int Runtime::GetAmdgpuDeviceArgs(Agent *agent, ShareableHandle handle,
+                                  int *drm_fd, uint64_t *cpu_addr) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   int renderFd = fn_amdgpu_device_get_fd(static_cast<AMD::GpuAgent*>(agent)->libDrmDev());
+   if (renderFd < 0) return HSA_STATUS_ERROR;
+ 
+@@ -2615,7 +2619,7 @@
+   if (kfd_version.KernelInterfaceMajorVersion > 1 ||
+       (kfd_version.KernelInterfaceMajorVersion == 1 &&
+           kfd_version.KernelInterfaceMinorVersion >= 15)) {
+-  #if defined(__linux__)
++  #if defined(__linux__) || defined(__NetBSD__)
+     char* error;
+ 
+     fn_amdgpu_device_get_fd =
+@@ -2645,7 +2649,7 @@
+ 
+   GetSystemInfo(HSA_AMD_SYSTEM_INFO_DMABUF_SUPPORTED, &dmabuf_supported);
+   if (!dmabuf_supported) return;
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   char* error;
+   fn_amdgpu_device_get_fd =
+       (int (*)(HsaAMDGPUDeviceHandle device_handle))dlsym(
+@@ -3439,7 +3443,7 @@
+ 
+ hsa_status_t Runtime::DmaBufExport(const void* ptr, size_t size, int* dmabuf, uint64_t* offset,
+                                    uint64_t flags) {
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+   ScopedAcquire<KernelSharedMutex::Shared> lock(memory_lock_.shared());
+   // Lookup containing allocation.
+   auto mem = allocation_map_.upper_bound(ptr);
+@@ -3490,7 +3494,7 @@
+ }
+ 
+ hsa_status_t Runtime::DmaBufClose(int dmabuf) {
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+   int err = close(dmabuf);
+   if (err == 0) return HSA_STATUS_SUCCESS;
+   return HSA_STATUS_ERROR_RESOURCE_FREE;
+@@ -3519,7 +3523,7 @@
+     // Hint to enable THP for large host allocations which can help in performance gain
+     constexpr size_t kLargePageSize = 2*1024*1024;
+     if (size >= kLargePageSize) {
+-    #if defined(__linux__)
++    #if defined(__linux__) || defined(__NetBSD__)
+       if (madvise(aligned, size, MADV_HUGEPAGE))
+         debug_warning(false && "madvise with MADV_HUGEPAGE failed");
+     #endif
+@@ -3796,7 +3800,7 @@
+ 
+ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permission_t perms) {
+   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
+-  #if defined(__linux__)
++  #if defined(__linux__) || defined(__NetBSD__)
+     if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+       // CPU cannot access GPU VRAM on WSL due to platform restrictions
+       return HSA_STATUS_ERROR;
+@@ -3822,7 +3826,7 @@
+ hsa_status_t Runtime::MappedHandleAllowedAgent::RemoveAccess() {
+   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
+     if (permissions != HSA_ACCESS_PERMISSION_NONE) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+       if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+         // CPU cannot access GPU VRAM on WSL due to platform restrictions
+         return HSA_STATUS_ERROR;
+@@ -3857,7 +3861,7 @@
+     size(size), drm_fd(drm_fd), drm_cpu_addr(drm_cpu_addr),
+     shareable_handle(shareable_handle)
+ {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return;
+ #endif
+ 
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/signal.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/signal.cpp
+@@ -237,7 +237,7 @@
+   MAKE_SCOPE_GUARD([&]() {
+     if (signal_count > small_size) delete[] evts;
+   });
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   uint64_t event_age[unique_evts];
+ #else
+   auto event_age = reinterpret_cast<uint64_t*>(_alloca(unique_evts * sizeof(unique_evts)));
+@@ -373,7 +373,7 @@
+   std::sort(evts, evts + signal_count);
+   HsaEvent** end = std::unique(evts, evts + signal_count);
+   unique_evts = uint32_t(end - evts);
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   uint64_t event_age[unique_evts];
+ #else
+   auto event_age = reinterpret_cast<uint64_t*>(_alloca(unique_evts * sizeof(uint64_t)));
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/svm_profiler.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/svm_profiler.cpp
+@@ -44,7 +44,7 @@
+ 
+ #include <stdint.h>
+ #include <algorithm>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <sys/eventfd.h>
+ #include <poll.h>
+ #else
+@@ -180,7 +180,7 @@
+   };
+ 
+   while (!exit) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+     int ready = poll(&files[0], files.size(), -1);
+ #else
+     int ready = 0;
+@@ -359,7 +359,7 @@
+ }
+ 
+ SvmProfileControl::SvmProfileControl() : event(-1), exit(false) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   event = eventfd(0, EFD_CLOEXEC);
+   if (event == -1) return;
+ #endif
+@@ -371,7 +371,7 @@
+ }
+ 
+ SvmProfileControl::~SvmProfileControl() {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   if (event != -1) {
+     eventfd_write(event, 1);
+     close(event);
+--- a/rocr-runtime/runtime/hsa-runtime/core/runtime/thunk_loader.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/runtime/thunk_loader.cpp
+@@ -45,7 +45,7 @@
+ 
+ #include <core/util/os.h>
+ #include <iostream>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <dlfcn.h>
+ #include <fcntl.h>
+ #endif
+@@ -60,7 +60,7 @@
+       return "libdtif.so";
+     }
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+     if (core::Runtime::runtime_singleton_->flag().enable_dxg_detection()) {
+       int fd = open("/dev/dxg", O_RDWR);
+       if (fd >= 0) {
+@@ -105,7 +105,7 @@
+ 
+   void ThunkLoader::LoadThunkApiTable() {
+     if (IsSharedLibraryLoaded()) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+       dlerror(); // Clear any existing error messages
+ 
+       HSAKMT_PFN(hsaKmtOpenKFD) = (HSAKMT_DEF(hsaKmtOpenKFD)*)dlsym(thunk_handle, "hsaKmtOpenKFD");
+@@ -532,7 +532,7 @@
+       DRM_PFN(amdgpu_bo_va_op) = (DRM_DEF(amdgpu_bo_va_op)*)(&amdgpu_bo_va_op);
+       DRM_PFN(amdgpu_bo_query_info) = (DRM_DEF(amdgpu_bo_query_info)*)(&amdgpu_bo_query_info);
+       DRM_PFN(amdgpu_bo_set_metadata) = (DRM_DEF(amdgpu_bo_set_metadata)*)(&amdgpu_bo_set_metadata);
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+       DRM_PFN(drmCommandWriteRead) = (DRM_DEF(drmCommandWriteRead)*)(&drmCommandWriteRead);
+ #endif
+     }
+--- a/rocr-runtime/runtime/hsa-runtime/core/util/atomic_helpers.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/util/atomic_helpers.h
+@@ -272,7 +272,7 @@
+ 
+ template <class T>
+ static __forceinline void BasicCheck(const T* ptr) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   constexpr bool value = __atomic_always_lock_free(sizeof(T), 0);
+   static_assert(value, "Atomic type may not be compatible with peripheral atomics.");
+ #endif
+@@ -280,7 +280,7 @@
+ 
+ template <class T>
+ static __forceinline void BasicCheck(const volatile T* ptr) {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   constexpr bool value = __atomic_always_lock_free(sizeof(T), 0);
+   static_assert(value, "Atomic type may not be compatible with peripheral atomics.");
+ #endif
+--- a/rocr-runtime/runtime/hsa-runtime/core/util/lnx/os_linux.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/core/util/lnx/os_linux.cpp
+@@ -40,7 +40,7 @@
+ //
+ ////////////////////////////////////////////////////////////////////////////////
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ #include "core/util/os.h"
+ #include "core/util/utils.h"
+ 
+@@ -72,6 +72,12 @@
+ #define ABS_ADDR(base, ptr) ((base) + (ptr))
+ #endif
+ 
++#ifdef __NetBSD__
++/* CLOCK_MONOTONIC is what the kernel's KFD clock counters come from, too. */
++#define CLOCK_MONOTONIC_RAW CLOCK_MONOTONIC
++#define CLOCK_BOOTTIME CLOCK_MONOTONIC
++#endif
++
+ namespace rocr {
+ namespace os {
+ 
+@@ -609,7 +615,7 @@
+       ret_code =
+           pthread_cond_timedwait(&eventDescrp->event, &eventDescrp->mutex, &ts);
+       // Time out
+-      if (ret_code == 110) {
++      if (ret_code == ETIMEDOUT) {
+         ret_code = 0x14003;  // 1 means time out in HSA
+       }
+ 
+@@ -788,7 +794,14 @@
+ 
+ uint64_t SystemClockFrequency() {
+   struct timespec ts;
++#ifdef __NetBSD__
++  // clock_getres(2) tells the period of the timecounter, but the unit of the
++  // clock, and of the kernel's counters that are compared with it, is 1 ns.
++  ts.tv_sec = 0;
++  ts.tv_nsec = 1;
++#else
+   clock_getres(CLOCK_BOOTTIME, &ts);
++#endif
+   sys_clock_period_ = (uint64_t(ts.tv_sec) * 1000000000 + uint64_t(ts.tv_nsec));
+   return 1000000000 / sys_clock_period_;
+ }
+@@ -860,7 +873,7 @@
+ 
+   size_t requested = size + alignment - PageSize();
+   address mem = (address)::mmap(start, requested, MemProtToOsProt(prot),
+-                                MAP_PRIVATE | MAP_NORESERVE | MAP_ANONYMOUS, 0, 0);
++                                MAP_PRIVATE | MAP_NORESERVE | MAP_ANONYMOUS, -1, 0);
+ 
+   // check for out of memory
+   if (mem == MAP_FAILED) return NULL;
+--- a/rocr-runtime/runtime/hsa-runtime/core/util/memory.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/util/memory.h
+@@ -45,14 +45,14 @@
+ #ifndef HSA_RUNTIME_CORE_UTIL_MEMORY_H_
+ #define HSA_RUNTIME_CORE_UTIL_MEMORY_H_
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ #include "inc/hsa.h"
+ #include <sys/mman.h>
+ #endif
+ 
+ namespace rocr {
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__NetBSD__)
+ /// @brief Converts @ref hsa_access_permission_t to mmap memory protection
+ ///        flags.
+ __forceinline int PermissionsToMmapFlags(hsa_access_permission_t perms) {
+--- a/rocr-runtime/runtime/hsa-runtime/core/util/os.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/util/os.h
+@@ -71,7 +71,7 @@
+ 
+ #ifdef _WIN32
+ static const os_t current_os = os_t::OS_WIN;
+-#elif __linux__
++#elif defined(__linux__) || defined(__NetBSD__)
+ static const os_t current_os = os_t::OS_LINUX;
+ #else
+ static_assert(false, "Operating System not detected!");
+--- a/rocr-runtime/runtime/hsa-runtime/core/util/utils.h
++++ b/rocr-runtime/runtime/hsa-runtime/core/util/utils.h
+@@ -49,7 +49,7 @@
+ #include "stddef.h"
+ #include "stdlib.h"
+ #include "stdarg.h"
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include "unistd.h"
+ #endif
+ #include <assert.h>
+@@ -123,7 +123,7 @@
+   do {                                                                                             \
+   } while (false)
+ #else
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #define debug_warning_n(exp, limit)                                                                \
+   do {                                                                                             \
+     static std::atomic<int> count(0);                                                              \
+@@ -392,7 +392,7 @@
+ 
+   if (!cacheline_size) {
+     long sz = 64;
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   #ifdef _SC_LEVEL1_DCACHE_LINESIZE
+ 		sz = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+   #else
+--- a/rocr-runtime/runtime/hsa-runtime/libamdhsacode/amd_hsa_code_util.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/libamdhsacode/amd_hsa_code_util.cpp
+@@ -105,6 +105,17 @@
+       is_accessible = 0;
+     }
+     return is_accessible > 0;
++#elif defined(__NetBSD__)
++  // A write to /dev/random waits until the byte is mixed in, up to a
++  // second, and is credited as entropy if root does it.
++  int fds[2];
++  if (pipe(fds) == -1) {
++    return true;  // Skip the check, as below.
++  }
++  const bool readable = write(fds[1], (void*)address, 1) == 1;
++  close(fds[0]);
++  close(fds[1]);
++  return readable;
+ #else
+   int32_t random_fd = 0;
+   ssize_t bytes_written = 0;
+--- a/rocr-runtime/runtime/hsa-runtime/libamdhsacode/lnx/amd_core_dump.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/libamdhsacode/lnx/amd_core_dump.cpp
+@@ -44,6 +44,9 @@
+ #include <sys/resource.h>
+ #include <sys/wait.h>
+ #include <sys/syscall.h>
++#ifdef __NetBSD__
++#include <lwp.h>
++#endif
+ #include <libgen.h>
+ #include <limits.h>
+ #include <elf.h>
+@@ -119,6 +122,8 @@
+ #if defined(__GLIBC__) && \
+        (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
+     pid_t tid = gettid();
++#elif defined(__NetBSD__)
++  pid_t tid = _lwp_self();
+ #else
+   pid_t tid = static_cast<pid_t>(syscall(SYS_gettid));
+ #endif
+--- a/rocr-runtime/runtime/hsa-runtime/loader/executable.cpp
++++ b/rocr-runtime/runtime/hsa-runtime/loader/executable.cpp
+@@ -42,7 +42,7 @@
+ 
+ #include <libelf.h>
+ #include <limits.h>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <link.h>
+ #include <unistd.h>
+ #else
+@@ -92,7 +92,7 @@
+ namespace rocr {
+   // Having a side effect prevents call site optimization that allows removal of a noinline function call
+   // with no side effect.
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+   __attribute__((noinline)) 
+ #else
+   __declspec(noinline)
+@@ -238,7 +238,7 @@
+       map->l_next->l_prev = map->l_prev;
+   }
+ 
+-  free(map->l_name);
++  free(const_cast<char*>(map->l_name));
+   memset(map, 0, sizeof(link_map));
+ }
+ 
+@@ -1333,7 +1333,8 @@
+     }
+   }
+ 
+-  loaded_code_objects.back()->r_debug_info.l_addr = loaded_code_objects.back()->getDelta();
++  loaded_code_objects.back()->r_debug_info.l_addr =
++      (decltype(link_map::l_addr))loaded_code_objects.back()->getDelta();
+   loaded_code_objects.back()->r_debug_info.l_name = strdup(uri.c_str());
+   loaded_code_objects.back()->r_debug_info.l_prev = nullptr;
+   loaded_code_objects.back()->r_debug_info.l_next = nullptr;
+--- a/rocr-runtime/runtime/hsa-runtime/loader/executable.hpp
++++ b/rocr-runtime/runtime/hsa-runtime/loader/executable.hpp
+@@ -48,7 +48,7 @@
+ #include <cstdint>
+ #include <iostream>
+ #include <libelf.h>
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__NetBSD__)
+ #include <link.h>
+ #endif
+ #include <list>

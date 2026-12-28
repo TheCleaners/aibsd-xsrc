@@ -1,0 +1,33 @@
+rocminfo on NetBSD: no /sys/module, and flags by the target processor.
+
+--- a/rocminfo/CMakeLists.txt
++++ b/rocminfo/CMakeLists.txt
+@@ -145,8 +145,8 @@
+ #
+ # Extend the compiler flags for 64-bit builds
+ #
+-if((${CMAKE_HOST_SYSTEM_PROCESSOR} STREQUAL "x86_64") OR (${CMAKE_HOST_SYSTEM_PROCESSOR} STREQUAL "AMD64"))
+-  set(ROCMINFO_CXX_FLAGS ${ROCMINFO_CXX_FLAGS} -m64 -msse -msse2)
++if((${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86_64") OR (${CMAKE_SYSTEM_PROCESSOR} STREQUAL "AMD64"))
++  set(ROCMINFO_CXX_FLAGS ${ROCMINFO_CXX_FLAGS} -msse -msse2)
+ endif()
+ 
+ #
+--- a/rocminfo/rocminfo.cc
++++ b/rocminfo/rocminfo.cc
+@@ -1181,6 +1181,7 @@
+ int CheckInitialState(void) {
+   // Check kernel module for ROCk is loaded
+ 
++#ifndef __NetBSD__	// opening /dev/kfd below tells
+   std::ifstream amdgpu_initstate("/sys/module/amdgpu/initstate");
+   if (amdgpu_initstate){
+     std::stringstream buffer;
+@@ -1222,6 +1223,7 @@
+     }
+     close(module_dir);
+   }
++#endif
+ 
+   // Check if user belongs to the group for /dev/kfd (e.g. "video" or
+   // "render")
