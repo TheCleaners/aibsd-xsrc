@@ -11,8 +11,8 @@
 # a build uses) before `vendor meson -c x86_64' of Mesa: the two
 # libraries from the directories `vendor cmake -c x86_64' built for
 # external/mit/spirv-tools and external/mit/spirv-llvm-translator, and
-# LIBCLC, a directory with libclc's spirv-mesa3d-.spv and
-# spirv64-mesa3d-.spv, which Mesa compiles in.
+# from LIBCLC, the directory external/mit/mesa-libclc/spirv.sh worked
+# in, spirv-mesa3d-.spv and spirv64-mesa3d-.spv, which Mesa compiles in.
 set -e
 
 if [ $# -ne 3 ] || [ -z "$NETBSD_SYSROOT" ]; then
@@ -57,4 +57,4 @@ pc LLVMSPIRVLib "$(version \
     's/.*set *(BASE_LLVM_VERSION \([0-9.]*\)).*/\1/p' \
     "$mit/spirv-llvm-translator/dist/CMakeLists.txt")" \
     '-L${libdir} -lLLVMSPIRVLib'
-pc libclc 0 ''
+pc mesa-libclc 0 ''

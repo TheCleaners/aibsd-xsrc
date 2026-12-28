@@ -42,6 +42,7 @@ compiles OpenCL C with the tree's clang and links SPIRV-Tools and
 LLVM's SPIR-V translator (external/mit/spirv-tools and
 spirv-llvm-translator), which compat/rusticl-sysroot.sh puts where an
 import finds them.  libclc, the functions of OpenCL C, is compiled in
-as SPIR-V (kept/src/compiler/clc): that of LLVM 22.1.8 (Apache-2.0
-with LLVM's exceptions).  The devices of radeonsi, iris, nouveau and
+as SPIR-V (kept/src/compiler/clc), which external/mit/mesa-libclc/
+spirv.sh makes from the source there, a fork of LLVM's with fixes for
+rusticl.  The devices of radeonsi, iris, nouveau and
 llvmpipe are offered; RUSTICL_ENABLE chooses others (r600).
