@@ -26,12 +26,11 @@ Makefile.inc (not generated) adds them to the generated builds:
 	compat/rusticl.patch, applied when the build files are
 	generated: what rusticl, Mesa's OpenCL, needs changed (its text
 	says why).  The changed files are kept with the generated ones,
-	in <arch>/kept/patched.
+	in <arch>/kept/patched.  import.conf names the patches of each
+	port: i386 has no Vulkan and no OpenCL, so not those for them.
 
 	compat/available-memory.patch, applied likewise: how much
-	memory is available, for the drivers' memory budgets.  x86_64
-	only so far; the other architectures get the patches when
-	their build files are generated again.
+	memory is available, for the drivers' memory budgets.
 
 	compat/netbsd-util.patch, likewise: other places in src/util
 	that do not know NetBSD.
@@ -63,3 +62,9 @@ rusticl.  The devices of radeonsi, iris, nouveau and
 llvmpipe are offered, and those of zink where it is the card's own
 driver (NVIDIA's from Turing on); RUSTICL_ENABLE chooses others (r600,
 or zink on any card).
+
+On aarch64 the Vulkan drivers are v3dv (Raspberry Pi 4 and 5) and radv,
+and rusticl offers radeonsi, nouveau and llvmpipe; v3d has to be asked
+for (RUSTICL_ENABLE=v3d), for upstream does not count it among its
+OpenCL drivers.  The SPIR-V libraries and libclc are the same as
+x86_64's.
