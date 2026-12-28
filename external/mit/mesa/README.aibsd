@@ -12,6 +12,9 @@ Makefile.inc (not generated) adds them to the generated builds:
 	util/futex.c: futexes, with __futex(2).  Mesa's simple locks
 	and fences use them, and Intel's Vulkan driver needs them.
 
+	compat/include/sys/sysmacros.h: empty, for nvk, which
+	includes Linux's header without asking whether there is one.
+
 	compat/gallivm_libm.cpp, in libgallium: the C math library
 	functions that compiled shaders may call (sinf for sin on
 	16-bit floats, floorf without SSE4.1, and so on) are
@@ -19,3 +22,9 @@ Makefile.inc (not generated) adds them to the generated builds:
 	loaded, so that they resolve in a program without libm of its
 	own, where libm is only a dependency of libgallium loaded with
 	RTLD_LOCAL.
+
+nvk's shader compiler and more of it are in Rust; the crates they use
+are in external/mit/rust-crates (the versions subprojects/*.wrap in
+dist/ name), and the whole driver is built with MKRUST=yes only.
+import.conf's [meson.x86_64.switch.MKRUST] lists it.  An import needs
+rustc (tools/rust), bindgen and cbindgen.
