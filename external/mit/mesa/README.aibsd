@@ -7,6 +7,11 @@ dist/ is the upstream source, byte-identical to that tag
 dist/, in compat/ here, and src/external/mit/xorg/lib/mesa/<arch>/
 Makefile.inc (not generated) adds them to the generated builds:
 
+	compat/netbsd_futex.h, included before every source file in
+	place of util/futex.h, and compat/include/linux/futex.h, for
+	util/futex.c: futexes, with __futex(2).  Mesa's simple locks
+	and fences use them, and Intel's Vulkan driver needs them.
+
 	compat/gallivm_libm.cpp, in libgallium: the C math library
 	functions that compiled shaders may call (sinf for sin on
 	16-bit floats, floorf without SSE4.1, and so on) are
