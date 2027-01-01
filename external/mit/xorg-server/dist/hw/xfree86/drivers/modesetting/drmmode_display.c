@@ -1708,7 +1708,11 @@ drmmode_load_cursor_argb_check(xf86CrtcPtr crtc, CARD32 *image)
     ptr = (uint32_t *) (drmmode_crtc->cursor_bo->ptr);
 
     for (i = 0; i < ms->cursor_width * ms->cursor_height; i++)
-        ptr[i] = image[i];      // cpu_to_le32(image[i]);
+#if X_BYTE_ORDER == X_BIG_ENDIAN
+        ptr[i] = bswap_32(image[i]);
+#else
+        ptr[i] = image[i];
+#endif
 
     if (drmmode_crtc->cursor_up)
         return drmmode_set_cursor(crtc);
