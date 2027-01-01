@@ -157,19 +157,6 @@ sysfs CPU caches, and a pipe rather than /dev/random to test addresses
  
  	if (!mflags.ui32.ReadOnly)
  		mmap_prot |= PROT_WRITE;
-@@ -2811,7 +2819,12 @@
- 	 * value, enable userptr for all paged memory allocations
- 	 */
- 	pagedUserptr = getenv("HSA_USERPTR_FOR_PAGED_MEM");
-+#ifdef __NetBSD__
-+	/* The kernel has no userptr memory: take GTT unless told otherwise. */
-+	svm.userptr_for_paged_mem = (pagedUserptr && strcmp(pagedUserptr, "0"));
-+#else
- 	svm.userptr_for_paged_mem = (!pagedUserptr || strcmp(pagedUserptr, "0"));
-+#endif
- 
- 	if (hsakmt_use_model)
- 		svm.userptr_for_paged_mem = false;
 --- a/rocr-runtime/libhsakmt/src/hsakmtmodel.c
 +++ b/rocr-runtime/libhsakmt/src/hsakmtmodel.c
 @@ -39,6 +39,7 @@
